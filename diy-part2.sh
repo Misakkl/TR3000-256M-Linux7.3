@@ -86,6 +86,25 @@ echo "--- 3.5 切 KERNEL_PATCHVER ---"
 sed -i 's/^KERNEL_PATCHVER:=.*/KERNEL_PATCHVER:=7.3/' target/linux/mediatek/Makefile
 grep -E 'KERNEL_PATCHVER' target/linux/mediatek/Makefile
 
+echo "--- 3.55 linux-atm 兼容 7.3 ---"
+# 7.3 从 include/uapi/linux/atmdev.h 删掉了 ATM_GETADDR / ATM_RSTADDR /
+# ATM_ADDADDR / ATM_DELADDR 四个 ioctl，而 linux-atm-2.5.2 仍在用它们
+# (svctor.c / sigd/io.c / ilmid/io.c / mpoad/main.c / led/address.c /
+#  maint/atmaddr.c)，构建直接报 "'ATM_GETADDR' undeclared"。
+# linux-atm 是被 ppp-mod-pppoa 的 DEPENDS 拉进构建集的，默认 config 里
+# 即使 PACKAGE_ppp-mod-pppoa=n 也逃不掉，所以必须打补丁。
+ATM_SRC=package/network/utils/linux-atm
+ATM_PATCH="$K73/patches/100-linux-atm-atmdev-7.3-compat.patch"
+if [ -d "$ATM_SRC" ] && [ -f "$ATM_PATCH" ]; then
+    echo "  linux-atm 补丁"
+    mkdir -p "$ATM_SRC/patches"
+    cp -f "$ATM_PATCH" "$ATM_SRC/patches/"
+    ls -l "$ATM_SRC/patches/"
+else
+    echo "::error::linux-atm 补丁缺失或路径不对"
+    exit 1
+fi
+
 echo "--- 3.6 kmod 定义里的模块文件名对齐 7.3 ---"
 # 7.3 把一批 .c 改名/搬家，package/kernel/linux/modules/*.mk 里写死的
 # FILES 路径就对不上了，构建会报 "module '.../crypto/sha3_generic.ko' is missing"。
@@ -108,6 +127,7 @@ P73=1
 [ -f target/linux/generic/kernel-7.3 ] || { echo "  缺 kernel-7.3"; P73=0; }
 [ -f target/linux/generic/config-7.3 ] || { echo "  缺 config-7.3"; P73=0; }
 grep -q 'KERNEL_PATCHVER:=7.3' target/linux/mediatek/Makefile || { echo "  PATCHVER 未切换"; P73=0; }
+[ -f package/network/utils/linux-atm/patches/100-linux-atm-atmdev-7.3-compat.patch ] || { echo "  linux-atm 补丁未注入"; P73=0; }
 if [ $P73 = 0 ]; then
 	echo "::error::7.3 内核组件未正确就位，中止编译"
 	exit 1
