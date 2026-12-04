@@ -5,5 +5,8 @@
 files/etc/**    text eol=lf
 feeds.conf.default text eol=lf
 
+# 补丁脚本带 shebang，CRLF 会让 #!/usr/bin/env python3 失效
+*.py            text eol=lf
+
 # 但 Windows 批处理必须保持 CRLF
 *.bat           text eol=crlf

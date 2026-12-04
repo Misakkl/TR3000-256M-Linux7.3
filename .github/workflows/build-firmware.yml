@@ -336,6 +336,12 @@ jobs:
           python3 "$GITHUB_WORKSPACE/kernel73/patch-mt7981-dtsi.py" . \
             || { echo "::error::mt7981b.dtsi 修补失败"; exit 1; }
 
+          # Linux 7.3 删掉了 broadcast_uevent()，且 uevent_sock_list 的
+          # struct uevent_sock 定义在 lib/kobject_uevent.c 内部（per-netns），
+          # 树外模块拿不到 -> 只能在核心里把这个符号补回来。
+          python3 "$GITHUB_WORKSPACE/kernel73/patch-uevent.py" . \
+            || { echo "::error::broadcast_uevent 恢复失败"; exit 1; }
+
           # 验证修补确实落到了内核树
           DTSI=$(find build_dir/target-*/linux-*/linux-*/arch/arm64/boot/dts/mediatek/mt7981b.dtsi 2>/dev/null | head -1)
           if [ -z "$DTSI" ]; then
@@ -345,6 +351,24 @@ jobs:
           grep -q 'spi0: spi@1100a000' "$DTSI" || { echo "::error::spi0 标签未生效"; exit 1; }
           grep -q 'mdio_pins:' "$DTSI" || { echo "::error::mdio_pins 未生效"; exit 1; }
           echo "OK: mt7981b.dtsi 已修补（$DTSI）"
+
+          # 确认核心里恢复了 broadcast_uevent（gpio-button-hotplug 依赖它）
+          KROOT=$(cd "$(dirname "$DTSI")/../../../../.." && pwd)
+          grep -q 'EXPORT_SYMBOL_GPL(broadcast_uevent)' "$KROOT/lib/kobject_uevent.c" \
+            || { echo "::error::broadcast_uevent 未在核心里恢复"; exit 1; }
+          grep -q 'uevent_next_seqnum' "$KROOT/lib/kobject_uevent.c" \
+            || { echo "::error::uevent_next_seqnum 未在核心里恢复"; exit 1; }
+          echo "OK: broadcast_uevent / uevent_next_seqnum 已恢复（$KROOT）"
+
+          # gpio-button-hotplug 源码三处适配
+          GBH=package/kernel/gpio-button-hotplug/src/gpio-button-hotplug.c
+          grep -q 'gpiod_toggle_active_low' "$GBH" \
+            || { echo "::error::gpio-button-hotplug 未适配 GPIOF_ACTIVE_LOW"; exit 1; }
+          if grep -q 'remove_new' "$GBH"; then
+            echo "::error::gpio-button-hotplug 仍用 remove_new"
+            exit 1
+          fi
+          echo "OK: gpio-button-hotplug 已适配 7.3"
 
           if ! make -j$(nproc) CC="ccache gcc" CXX="ccache g++"; then
             echo "⚠️ 多线程编译失败，单线程重试..."

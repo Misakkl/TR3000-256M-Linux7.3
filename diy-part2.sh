@@ -86,7 +86,24 @@ echo "--- 3.5 切 KERNEL_PATCHVER ---"
 sed -i 's/^KERNEL_PATCHVER:=.*/KERNEL_PATCHVER:=7.3/' target/linux/mediatek/Makefile
 grep -E 'KERNEL_PATCHVER' target/linux/mediatek/Makefile
 
-echo "--- 3.6 自检 ---"
+echo "--- 3.6 kmod 定义里的模块文件名对齐 7.3 ---"
+# 7.3 把一批 .c 改名/搬家，package/kernel/linux/modules/*.mk 里写死的
+# FILES 路径就对不上了，构建会报 "module '.../crypto/sha3_generic.ko' is missing"。
+#   crypto/crc32c_generic.ko   -> crypto/crc32c-cryptoapi.ko
+#   crypto/sha{1,256,512}_generic.ko -> crypto/sha{1,256,512}.ko
+#   crypto/sha3_generic.ko     -> crypto/sha3.ko
+#   lib/crc-ccitt.ko, lib/crc16.ko -> lib/crc/crc-ccitt.ko, lib/crc/crc16.ko
+# AUTOLOAD 里的模块名一并改，否则 /etc/modules.d 会 modprobe 不存在的名字。
+python3 "$K73/patch-kmod-files.py" .
+
+echo "--- 3.7 gpio-button-hotplug 适配 7.3 API ---"
+# 三处 7.3 断点（实测报错）：
+#   broadcast_uevent() 已从内核删除        -> 由 patch-uevent.py 在核心里恢复
+#   GPIOF_ACTIVE_LOW 已从 legacy gpio 删除 -> 改用 gpiod_toggle_active_low()
+#   platform_driver.remove_new 已删除      -> 改回 .remove
+python3 "$K73/patch-gpio-button-hotplug.py" .
+
+echo "--- 3.8 自检 ---"
 P73=1
 [ -f target/linux/generic/kernel-7.3 ] || { echo "  缺 kernel-7.3"; P73=0; }
 [ -f target/linux/generic/config-7.3 ] || { echo "  缺 config-7.3"; P73=0; }
