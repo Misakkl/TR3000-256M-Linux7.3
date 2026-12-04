@@ -1,0 +1,36 @@
+# 临时/本地文件（不入库）
+__pycache__/
+_*.sh
+_*.py
+_*.log
+_fw/
+_ub/
+backup_*/
+
+# 编译产物
+bin/
+build_dir/
+staging_dir/
+tmp/
+logs/
+dl/
+feeds/
+
+# 配置缓存
+.config
+.config.old
+.config.old.*
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# Release 收集目录
+firmware/
+firmware_collection/
+upload/
+release.txt

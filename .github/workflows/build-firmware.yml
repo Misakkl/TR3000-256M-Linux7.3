@@ -1,0 +1,414 @@
+name: Build Cudy TR3000 256MB Firmware (Linux 7.3)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: '源码仓库地址（默认官方 ImmortalWrt）'
+        required: true
+        type: string
+        default: 'https://github.com/immortalwrt/immortalwrt'
+      branch:
+        description: '源码分支'
+        required: true
+        type: string
+        default: 'openwrt-25.12'
+      commit:
+        description: '指定 commit 编译，留空则用分支最新'
+        required: false
+        type: string
+        default: ''
+      release:
+        description: '是否发布到 Release'
+        required: false
+        type: boolean
+        default: true
+      prerelease:
+        description: '是否标记为 Pre-release'
+        required: false
+        type: boolean
+        default: false
+      force:
+        description: '强制编译（忽略「上游未更新」检测）'
+        required: false
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [ "Build Firmware" ]
+  schedule:
+    # 每周六 02:00（北京时间）= 周五 18:00 UTC
+    # 上游有更新才编译，没更新会自动跳过以节省额度
+    - cron: '0 18 * * 5'
+
+env:
+  REPO_URL: ${{ github.event.inputs.repo || 'https://github.com/immortalwrt/immortalwrt' }}
+  REPO_BRANCH: ${{ github.event.inputs.branch || 'openwrt-25.12' }}
+  REPO_COMMIT: ${{ github.event.inputs.commit }}
+  CCACHE_DIR: /workdir/.ccache
+  CCACHE_MAXSIZE: 2G
+  CONFIG_FILE: config/256m.config
+  FEEDS_CONF: feeds.conf.default
+  DIY_P1_SH: diy-part1.sh
+  DIY_P2_SH: diy-part2.sh
+  UPLOAD_RELEASE: ${{ github.event.inputs.release || 'true' }}
+  PRERELEASE: ${{ github.event.inputs.prerelease || 'false' }}
+  TZ: Asia/Shanghai
+
+jobs:
+  # ------------------------------------------------------------------
+  # 先判断上游有没有新提交，没有就不编，省 Actions 额度
+  # ------------------------------------------------------------------
+  check:
+    name: 🔍 检查上游更新
+    runs-on: ubuntu-22.04
+    outputs:
+      skip: ${{ steps.detect.outputs.skip }}
+      commit: ${{ steps.detect.outputs.commit }}
+    steps:
+      - name: 🔎 比对上游 commit
+        id: detect
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SRC_URL: ${{ github.event.inputs.repo || 'https://github.com/immortalwrt/immortalwrt' }}
+          SRC_BRANCH: ${{ github.event.inputs.branch || 'openwrt-25.12' }}
+        run: |
+          set -o pipefail
+
+          # 解析上游分支最新 commit
+          SHA=$(git ls-remote "$SRC_URL" "refs/heads/$SRC_BRANCH" 2>/dev/null | cut -f1)
+          if [ -z "$SHA" ]; then
+            echo "::warning::无法获取上游 commit，按需要编译处理（fail-open）"
+            echo "skip=false" >> $GITHUB_OUTPUT
+            echo "commit=" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          echo "上游最新 commit: $SHA"
+          echo "commit=$SHA" >> $GITHUB_OUTPUT
+
+          # 手动触发且勾了 force → 无条件编译
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] \
+             && [ "${{ github.event.inputs.force }}" = "true" ]; then
+            echo "已勾选强制编译，跳过变更检测"
+            echo "skip=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          # 手动触发且指定了 commit → 只要该 commit 没编过就编
+          REQ_COMMIT="${{ github.event.inputs.commit }}"
+          if [ -n "$REQ_COMMIT" ]; then
+            SHA="$REQ_COMMIT"
+            echo "使用指定 commit: $SHA"
+            echo "commit=$SHA" >> $GITHUB_OUTPUT
+          fi
+
+          # 只查固件类 Release（tag 以 ImmortalWrt- 开头），不含 U-Boot
+          BODIES=$(gh api "repos/${{ github.repository }}/releases?per_page=50" \
+                     -q '.[] | select(.tag_name | startswith("ImmortalWrt-")) | .body' \
+                     2>/dev/null || echo "")
+
+          if printf '%s' "$BODIES" | grep -qF "$SHA"; then
+            echo "已编译过 $SHA，跳过本次编译"
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          # 历史 Release 里还没有任何 commit 记录（本逻辑上线前的老 Release）
+          # 此时退化为按时间判断：上游 commit 时间晚于最近一次固件 Release 才编译
+          OLD_COUNT=$(printf '%s' "$BODIES" | grep -cE '[0-9a-f]{40}' || true)
+          if [ "${OLD_COUNT:-0}" -eq 0 ]; then
+            LAST_REL=$(gh api "repos/${{ github.repository }}/releases?per_page=20" \
+                         -q '[.[] | select(.tag_name | startswith("ImmortalWrt-"))][0].published_at' \
+                         2>/dev/null || echo "")
+            echo "历史 Release 未记录 commit，退化为时间判断"
+            echo "最近固件 Release 时间: ${LAST_REL:-无}"
+            if [ -n "$LAST_REL" ]; then
+              # 上游该 commit 的时间
+              # 从 SRC_URL 解析 owner/repo，不写死仓库名
+              # 兼容 https / ssh / 尾斜杠 / .git 后缀 / 带点的仓库名
+              TMP_URL=$(printf '%s' "$SRC_URL" | sed -E 's#^[^@]+@[^:]+:#https://github.com/#')
+              TMP_URL=${TMP_URL%/}
+              TMP_URL=${TMP_URL%.git}
+              SRC_SLUG=$(printf '%s' "$TMP_URL" | awk -F/ '{ if (NF>=2) print $(NF-1)"/"$NF }')
+              echo "解析到上游仓库: ${SRC_SLUG:-解析失败}"
+              SHA_DATE=""
+              if [ -n "$SRC_SLUG" ]; then
+                SHA_DATE=$(gh api "repos/$SRC_SLUG/commits/$SHA" -q '.commit.committer.date' 2>/dev/null || echo "")
+              fi
+              echo "上游 commit 时间: ${SHA_DATE:-未知}"
+              if [ -n "$SHA_DATE" ] && [[ "$SHA_DATE" < "$LAST_REL" ]]; then
+                echo "上游未晚于上次编译（$SHA_DATE < $LAST_REL），跳过"
+                echo "skip=true" >> $GITHUB_OUTPUT
+                exit 0
+              fi
+            fi
+          fi
+
+          echo "上游有新提交，开始编译"
+          echo "skip=false" >> $GITHUB_OUTPUT
+
+      - name: 📋 结论
+        run: |
+          echo "事件类型: ${{ github.event_name }}"
+          echo "上游 commit: ${{ steps.detect.outputs.commit }}"
+          if [ "${{ steps.detect.outputs.skip }}" = "true" ]; then
+            echo "✅ 上游无变化，跳过编译"
+          else
+            echo "🔨 需要编译"
+          fi
+
+  # ------------------------------------------------------------------
+  build:
+    name: 🔨 ImmortalWrt / TR3000 256MB
+    needs: check
+    if: needs.check.outputs.skip != 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 🙌 Checkout
+        uses: actions/checkout@v4
+
+      - name: 🪠 Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: 🛠️ Init Environment
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev lld llvm lrzsz msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+          sudo timedatectl set-timezone "$TZ"
+          sudo mkdir -p /workdir
+          sudo chown $USER:$GROUPS /workdir
+
+      - name: 🪜 Clone source code
+        working-directory: /workdir
+        run: |
+          git clone $REPO_URL -b $REPO_BRANCH --single-branch --filter=blob:none openwrt
+          if [ -n "${REPO_COMMIT}" ]; then
+            cd openwrt && git checkout ${REPO_COMMIT}
+          fi
+          ln -sf /workdir/openwrt $GITHUB_WORKSPACE/openwrt
+          # 记录实际使用的 commit，写进 Release 正文供下次比对
+          git -C /workdir/openwrt rev-parse HEAD > $GITHUB_WORKSPACE/actual_commit.txt
+          echo "实际编译 commit: $(cat $GITHUB_WORKSPACE/actual_commit.txt)"
+
+      - name: 🧠 预装 llvm-bpf（省掉从源码编 LLVM 的数小时）
+        run: |
+          cd /workdir/openwrt
+          LLVM_VER=$(sed -n 's/^PKG_VERSION:=//p' tools/llvm-bpf/Makefile | head -1)
+          HOST_ARCH=$(uname -m)
+          echo "llvm-bpf 版本: $LLVM_VER / $HOST_ARCH"
+          mkdir -p staging_dir/host
+          URL="https://downloads.immortalwrt.org/releases/25.12.2/targets/mediatek/filogic/llvm-bpf-${LLVM_VER}.Linux-${HOST_ARCH}.tar.zst"
+          echo "下载: $URL"
+          if curl -fL --retry 3 --connect-timeout 20 -o /tmp/llvm-bpf.tar.zst "$URL"; then
+            tar --zstd -xf /tmp/llvm-bpf.tar.zst -C staging_dir/host/
+            ln -sfn staging_dir/host/llvm-bpf llvm-bpf
+            echo "✅ 预编译 llvm-bpf 就绪: $(cat llvm-bpf/.llvm-version)"
+          else
+            echo "::warning::预编译 llvm-bpf 下载失败，将回退到源码编译（会很慢）"
+          fi
+
+      - name: ⚙️ Setup ccache & DL cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /workdir/.ccache
+            /workdir/openwrt/dl
+          key: ${{ runner.os }}-tr3000-k73-${{ env.REPO_BRANCH }}-${{ hashFiles('config/*.config', 'diy-part1.sh', 'diy-part2.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-tr3000-k73-${{ env.REPO_BRANCH }}-
+
+      - name: 🔧 Configure ccache
+        run: |
+          ccache --set-config=max_size=$CCACHE_MAXSIZE
+          ccache --set-config=cache_dir=$CCACHE_DIR
+          ccache --set-config=compression=true
+          ccache -z
+
+      - name: 🧬 DIYP1 / Feeds / DIYP2
+        run: |
+          cd openwrt
+          if [ -f "$GITHUB_WORKSPACE/$FEEDS_CONF" ]; then
+            cp -f "$GITHUB_WORKSPACE/$FEEDS_CONF" feeds.conf.default
+          fi
+          chmod +x $GITHUB_WORKSPACE/$DIY_P1_SH
+          $GITHUB_WORKSPACE/$DIY_P1_SH
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          chmod +x $GITHUB_WORKSPACE/$DIY_P2_SH
+          $GITHUB_WORKSPACE/$DIY_P2_SH
+
+      - name: 🧩 载入配置
+        run: |
+          cp -f "$GITHUB_WORKSPACE/$CONFIG_FILE" /workdir/openwrt/.config
+
+      - name: 🔨 Compile
+        id: compile
+        run: |
+          cd /workdir/openwrt
+          make defconfig
+
+          # ---- 内核版本校验（关键）----
+          # 注意：这版 OpenWrt 没有 `make kernelversion` 目标（会报
+          # "No rule to make target"），所以改用配置符号判断。
+          KV_OK=1
+          grep -qxF 'CONFIG_LINUX_7_3=y' .config || KV_OK=0
+          grep -qxF 'KERNEL_PATCHVER:=7.3' target/linux/mediatek/Makefile || KV_OK=0
+
+          # 二次确认：内核树 Makefile 的实际版本
+          KMAKE=$(find build_dir/target-*/linux-*/linux-*/Makefile 2>/dev/null | head -1)
+          if [ -n "$KMAKE" ]; then
+            KV=$(awk '/^VERSION =/{v=$3} /^PATCHLEVEL =/{p=$3} /^SUBLEVEL =/{s=$3} END{print v"."p"."s}' "$KMAKE")
+            echo "内核树实际版本: $KV"
+            case "$KV" in
+              7.3*) : ;;
+              *) KV_OK=0 ;;
+            esac
+          else
+            echo "（内核树尚未解压，跳过二次确认）"
+          fi
+
+          if [ $KV_OK = 0 ]; then
+            echo "::error::内核版本不是 Linux 7.3，7.3 接入未生效，中止编译"
+            echo "--- 相关文件 ---"
+            grep -E 'KERNEL_PATCHVER' target/linux/mediatek/Makefile || true
+            grep -E '^CONFIG_LINUX_' .config || true
+            ls -d target/linux/generic/kernel-7.3 target/linux/generic/config-7.3 \
+                  target/linux/mediatek/patches-7.3 2>&1 || true
+            exit 1
+          fi
+          echo "OK: 内核 = Linux 7.3"
+
+          # ---- 默认 LAN 地址校验（defconfig 之后，看真实生效值）----
+          # 官方机制要求 IMAGEOPT/PREINITOPT 打开；否则这两个符号的 prompt
+          # 不可见，defconfig 会把它们重置成默认的 192.168.1.1。
+          KCFG_OK=1
+          grep -qxF 'CONFIG_TARGET_PREINIT_IP="10.10.14.1"' .config || KCFG_OK=0
+          grep -qxF "CONFIG_TARGET_DEFAULT_LAN_IP_FROM_PREINIT=y" .config || KCFG_OK=0
+
+          # 兜底机制：uci-defaults 脚本
+          F=files/etc/uci-defaults/99-set-default-lan-ip
+          UCI_OK=1
+          [ -f "$F" ] || UCI_OK=0
+          [ -x "$F" ] || UCI_OK=0
+          if [ -f "$F" ] && grep -q $'\r' "$F"; then UCI_OK=0; fi
+          if [ -f "$F" ]; then
+            grep -q 'NEW_IP="10.10.14.1"' "$F" || UCI_OK=0
+          fi
+
+          echo "官方 Kconfig 机制: $([ $KCFG_OK = 1 ] && echo 生效 || echo 未生效)"
+          echo "uci-defaults 兜底 : $([ $UCI_OK = 1 ] && echo 就位 || echo 缺失)"
+          grep -E "^CONFIG_(IMAGEOPT|PREINITOPT|TARGET_DEFAULT_LAN_IP_FROM_PREINIT|TARGET_PREINIT_IP|TARGET_PREINIT_BROADCAST)" .config || true
+
+          if [ $KCFG_OK = 0 ] && [ $UCI_OK = 0 ]; then
+            echo "::error::两种机制都失效，默认地址不会是 10.10.14.1，中止编译"
+            exit 1
+          fi
+          if [ $KCFG_OK = 0 ]; then
+            echo "::warning::官方 Kconfig 机制未生效（IMAGEOPT/PREINITOPT 未定义或未启用），依靠 uci-defaults 兜底"
+          fi
+          echo "OK: 默认 LAN 地址 = 10.10.14.1"
+
+          # 校验目标确实被选中，否则说明设备名写错了
+          grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_cudy_tr3000-256mb-v1=y' .config \
+            || { echo "::error::目标设备 cudy_tr3000-256mb-v1 未选中，检查 config/256m.config"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y' .config \
+            || echo "::warning::Vantage 主题未选中"
+
+          make download -j$(nproc) || make download -j1 V=s
+
+          # ---- 先解压 7.3 内核，再补 mt7981b.dtsi ----
+          # TR3000 的 DTS 需要 3 处 7.3 上游没有的东西（实测 dtc 报
+          # "Label or path spi0 not found" 等）：
+          #   1) 4 个 dt-bindings include
+          #   2) spi@1100a000 的 spi0 标签（级联修复 spi_nand / ubi）
+          #   3) pio 下的 mdio_pins 节点
+          make target/linux/prepare -j$(nproc) || make target/linux/prepare -j1 V=s
+          python3 "$GITHUB_WORKSPACE/kernel73/patch-mt7981-dtsi.py" . \
+            || { echo "::error::mt7981b.dtsi 修补失败"; exit 1; }
+
+          # 验证修补确实落到了内核树
+          DTSI=$(find build_dir/target-*/linux-*/linux-*/arch/arm64/boot/dts/mediatek/mt7981b.dtsi 2>/dev/null | head -1)
+          if [ -z "$DTSI" ]; then
+            echo "::error::找不到内核树里的 mt7981b.dtsi"
+            exit 1
+          fi
+          grep -q 'spi0: spi@1100a000' "$DTSI" || { echo "::error::spi0 标签未生效"; exit 1; }
+          grep -q 'mdio_pins:' "$DTSI" || { echo "::error::mdio_pins 未生效"; exit 1; }
+          echo "OK: mt7981b.dtsi 已修补（$DTSI）"
+
+          if ! make -j$(nproc) CC="ccache gcc" CXX="ccache g++"; then
+            echo "⚠️ 多线程编译失败，单线程重试..."
+            make -j1 V=s || exit 1
+          fi
+
+          mkdir -p $GITHUB_WORKSPACE/firmware
+          TGT_DIR=$(dirname "$(find bin/targets -name 'sha256sums' -print -quit)")
+          if [ -z "$TGT_DIR" ] || [ ! -d "$TGT_DIR" ]; then
+            echo "::error::找不到产物目录"; find bin/targets -maxdepth 2 -type d || true; exit 1
+          fi
+          echo "产物目录: $TGT_DIR"
+          find "$TGT_DIR" -maxdepth 1 -type f \
+            \( -name '*sysupgrade.bin' -o -name '*factory.ubi' -o -name '*initramfs*' -o -name 'sha256sums' -o -name '*.manifest' \) \
+            -exec cp {} $GITHUB_WORKSPACE/firmware/ \;
+          ls -lh $GITHUB_WORKSPACE/firmware/
+          echo "status=success" >> $GITHUB_OUTPUT
+
+      - name: 🪄 Upload Artifact
+        uses: actions/upload-artifact@v4
+        if: steps.compile.outputs.status == 'success'
+        with:
+          name: ImmortalWrt_TR3000-256MB_${{ env.REPO_BRANCH }}
+          path: ${{ github.workspace }}/firmware/*
+
+      - name: 📌 Generate Release
+        id: tag
+        if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true'
+        run: |
+          BUILD_TIME=$(date +"%Y%m%d-%H%M")
+          echo "release_tag=ImmortalWrt-TR3000-K73-${BUILD_TIME}" >> $GITHUB_OUTPUT
+          cat > release.txt << EOF
+          ## 📦 ImmortalWrt for Cudy TR3000 256MB v1
+
+          - **分支**: \`$REPO_BRANCH\`
+          - **源码 commit**: \`$(cat $GITHUB_WORKSPACE/actual_commit.txt 2>/dev/null || echo unknown)\`
+          - **设备**: Cudy TR3000 (256MB v1)
+          - **主题**: luci-theme-vantage
+          - **编译时间**: $(date +"%Y-%m-%d %H:%M:%S")
+          - **U-Boot**: DHCP 版见 [Uboot Release](https://github.com/${{ github.repository }}/releases)
+
+          ### 刷机说明
+          1. 先刷 BL2，再刷 FIP（两个都要刷，顺序不能反）
+             \`bl2-*.bin\` → 分区 \`BL2\`（偏移 0x0，1MB）
+             \`fip-*.bin\` → 分区 \`FIP\`（偏移 0x3c0000，2MB）
+             已有 OpenWrt/ImmortalWrt 系统时：\`mtd write bl2-*.bin BL2 && mtd write fip-*.bin FIP\`
+          2. 断电按住 reset 上电进入 U-Boot Web UI（地址 192.168.1.1，这是 bootloader 自己的地址，与固件无关）
+          3. 上传 \`*squashfs-sysupgrade.bin\` 刷入
+          4. 刷完后固件的管理地址是 \`http://10.10.14.1\`
+
+          > 刷机有风险，请先备份原厂分区。
+          EOF
+
+      - name: 📤 Upload to Release
+        uses: softprops/action-gh-release@v2
+        if: steps.tag.outputs.release_tag != ''
+        with:
+          tag_name: ${{ steps.tag.outputs.release_tag }}
+          body_path: release.txt
+          prerelease: ${{ env.PRERELEASE == 'true' }}
+          files: ${{ github.workspace }}/firmware/*
+
+      - name: 🚧 Cleanup old runs
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          retain_days: 0
+          keep_minimum_runs: 6

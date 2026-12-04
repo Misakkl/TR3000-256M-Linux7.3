@@ -1,0 +1,158 @@
+name: Build DHCP U-Boot (mt7981)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      uboot_repo:
+        description: 'U-Boot 仓库地址'
+        required: true
+        type: string
+        default: 'https://github.com/weekdaycare/bl-mt798x-dhcpd'
+      uboot_branch:
+        description: 'U-Boot 仓库分支'
+        required: true
+        type: string
+        default: 'master'
+      release:
+        description: '是否发布到 Release'
+        required: false
+        type: boolean
+        default: true
+  repository_dispatch:
+    types: [ "Build U-Boot" ]
+
+env:
+  WRT_REPO: ${{ github.event.inputs.uboot_repo || 'https://github.com/weekdaycare/bl-mt798x-dhcpd' }}
+  WRT_BRANCH: ${{ github.event.inputs.uboot_branch || 'master' }}
+  UPLOAD_RELEASE: ${{ github.event.inputs.release || 'true' }}
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    name: 🥾 DHCP U-Boot / TR3000 256MB
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 🙌 Checkout
+        uses: actions/checkout@v4
+
+      - name: 🪠 Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: 🛠️ Install Dependencies
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install -y \
+            build-essential bison flex device-tree-compiler \
+            gcc-aarch64-linux-gnu libssl-dev dos2unix \
+            qemu-user-static python3 python-is-python3
+          sudo timedatectl set-timezone "$TZ"
+
+      - name: 🪜 Clone U-Boot Repo
+        run: |
+          mkdir -p ${{ github.workspace }}/wrt
+          git clone --depth=1 --single-branch --branch $WRT_BRANCH \
+            $WRT_REPO ${{ github.workspace }}/wrt
+
+      - name: 🔨 Build U-Boot (256MB, single layout, fixed parts)
+        working-directory: ${{ github.workspace }}/wrt
+        run: |
+          chmod +x build.sh
+          SOC=mt7981 BOARD=cudy_tr3000-v1-256mb VERSION=2025 MULTI_LAYOUT=0 ./build.sh
+          echo "--- 产物 ---"
+          ls -lh output/
+
+      - name: 📦 Collect Binaries
+        run: |
+          mkdir -p ${{ github.workspace }}/upload
+          WRT_DATE=$(date +"%y.%m.%d")
+          for f in ${{ github.workspace }}/wrt/output/*.bin; do
+            base=$(basename "$f" .bin)
+            cp "$f" "${{ github.workspace }}/upload/${base}_${WRT_DATE}.bin"
+          done
+          ls -lh ${{ github.workspace }}/upload/
+
+      - name: 🪄 Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UBoot_TR3000-256MB
+          path: ${{ github.workspace }}/upload/*.bin
+
+      - name: 📌 Generate Release
+        id: tag
+        if: env.UPLOAD_RELEASE == 'true'
+        run: |
+          BUILD_TIME=$(date +"%Y%m%d-%H%M")
+          echo "release_tag=Uboot-TR3000-${BUILD_TIME}" >> $GITHUB_OUTPUT
+          cat > release.txt << EOF
+          ## 🥾 DHCP U-Boot for Cudy TR3000 256MB v1
+
+          - **SOC**: mt7981
+          - **BOARD**: cudy_tr3000-v1-256mb
+          - **VERSION**: 2025
+          - **MULTI_LAYOUT**: 0（单分区布局）
+          - **FIXED_MTDPARTS**: 1（固定分区表）
+          - **编译时间**: $(date +"%Y-%m-%d %H:%M:%S")
+
+          ### 刷入方法
+
+          > ⚠️ **刷错会变砖。刷之前必须备份 BL2 和 FIP 分区。**
+
+          **前置条件**：设备上必须已经有一个 ImmortalWrt/OpenWrt 系统
+          （从原厂固件出发，需先刷 Cudy 官方过渡固件，再刷一个本仓库固件）。
+          原厂固件下没有 ssh/mtd，无法直接刷 U-Boot。
+
+          \`\`\`bash
+          # 1) 上传两个文件（注意是包括 bl2 在内的两个）
+          scp bl2-*.bin fip-*.bin root@10.10.14.1:/tmp/
+          ssh root@10.10.14.1
+
+          # 2) 先确认分区名，应能看到 BL2 和 FIP
+          cat /proc/mtd
+
+          # 3) 解锁 MTD 写入（本仓库固件已内置 kmod-mtd-rw）
+          insmod mtd-rw i_want_a_brick=1
+
+          # 4) 两个分区都要写，顺序：先 BL2 再 FIP
+          mtd write /tmp/bl2-*.bin BL2
+          mtd write /tmp/fip-*.bin FIP
+
+          # 5) 校验写入
+          mtd verify /tmp/bl2-*.bin BL2
+          mtd verify /tmp/fip-*.bin FIP
+          reboot
+          \`\`\`
+
+          **刷完后进 U-Boot Web**：断电 → 网线接 **LAN 口** →
+          按住 reset 不放 → 上电 → 白灯闪几下转红灯后松手 →
+          电脑设静态 IP \`192.168.1.2/24\` → 浏览器开 **http://192.168.1.1**
+
+          > U-Boot 的 192.168.1.1 是 bootloader 自带地址，与本固件的 10.10.14.1 无关。
+
+          \`bl2-*.bin\` 与 \`fip-*.bin\` 是两个独立文件（fip 里**不含** bl2），
+          必须都刷。只刷 fip 会因 BL2 版本不匹配而无法启动。
+          EOF
+
+      - name: 📤 Upload to Release
+        uses: softprops/action-gh-release@v2
+        if: steps.tag.outputs.release_tag != ''
+        with:
+          tag_name: ${{ steps.tag.outputs.release_tag }}
+          body_path: release.txt
+          files: ${{ github.workspace }}/upload/*.bin
+
+      - name: 🚧 Cleanup old runs
+        uses: Mattraks/delete-workflow-runs@v2
+        with:
+          retain_days: 0
+          keep_minimum_runs: 6

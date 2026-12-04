@@ -1,0 +1,42 @@
+#!/bin/sh
+#
+# 把默认 LAN 地址从 192.168.1.1 改成 10.10.14.1
+#
+# OpenWrt 首次启动时 /bin/config_generate 写的 lan ipaddr 是硬编码的
+# 192.168.1.1（见 package/base-files/files/bin/config_generate 里的
+#   lan) ipad=${ipaddr:-"192.168.1.1"} ;;
+# ），没有任何 .config 开关能改它，所以这里在 uci-defaults 阶段覆盖。
+#
+# 执行顺序：
+#   preinit 的 82_config_generate 生成 /etc/config/network（此时是 192.168.1.1）
+#   → init 阶段 /etc/init.d/boot (START=10) 的 uci_apply_defaults 跑本脚本
+#   → 紧接着 /sbin/reload_config 生效，network/dnsmasq 读到的就是新地址
+#
+# DHCP 池不用改：/etc/config/dhcp 里只有 start=100 / limit=150，
+# dnsmasq 启动时用 ipcalc 按 LAN 网段算出实际范围（10.10.14.100-249）。
+
+NEW_IP="10.10.14.1"
+NEW_PREFIX="24"
+
+[ -f /etc/config/network ] || exit 0
+
+# 只在当前仍是出厂默认地址时才改，避免覆盖用户自己设过的地址
+CUR_IP="$(uci -q get network.lan.ipaddr | cut -d/ -f1)"
+
+case "$CUR_IP" in
+	"" | "192.168.1.1")
+		uci -q batch <<-EOF
+			set network.lan.proto='static'
+			delete network.lan.netmask
+			delete network.lan.ipaddr
+			add_list network.lan.ipaddr='$NEW_IP/$NEW_PREFIX'
+		EOF
+		uci -q commit network
+		echo "default LAN address set to $NEW_IP/$NEW_PREFIX"
+		;;
+	*)
+		echo "LAN address already $CUR_IP, keep it"
+		;;
+esac
+
+exit 0

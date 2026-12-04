@@ -1,0 +1,100 @@
+#!/bin/bash
+#
+# diy-part2.sh —— 在 make defconfig 之前执行
+#
+# 本仓库：Cudy TR3000 256MB，Linux 7.3 内核
+#
+# 参考 fxfall/ZWRT：它把 zte 平台跑在 7.3 上，generic 层只提供
+# kernel-7.3（版本+hash）与 config-7.3（基线配置），平台补丁只留必要的，
+# 完全不移植 OpenWrt 那几百个 backport 补丁。
+#
+# 实测结论（本机 WSL 验证）：
+#   Linux 7.3.7 上游已自带 MT7981 全部主要驱动
+#     mtk_eth_soc / mtk_ppe / mtk_wed / mt7530 DSA / mt7915 无线
+#     spi-mtk-snfi / pinctrl-mt7981 / phy-mtk-xsphy
+#   零补丁即可把 7.3 内核完整编出来（target/linux/compile 退出码 0）。
+#
+#   唯一要补的是 mt7981b.dtsi 里 TR3000 需要、7.3 上游没有的 3 处：
+#     1) 4 个 dt-bindings include（gpio / input-event-codes / irq / mt65xx）
+#     2) spi@1100a000 加 spi0 标签（否则 spi_nand、ubi 级联找不到）
+#     3) pio 节点里加 mdio_pins
+#   共 11 行，用 kernel73/patch-mt7981-dtsi.py 精确插入（不跑补丁，
+#   因为 117 那 704 行补丁的上下文基于 6.12，在 7.3 上 hunk 全挂）。
+#
+
+set -e
+
+echo "=============================================="
+echo " DIY part 2: Linux 7.3 内核接入"
+echo "=============================================="
+
+# ------------------------------------------------------------------
+# 1) 产物文件名加日期后缀
+# ------------------------------------------------------------------
+if ! grep -q '^BUILD_DATE' include/image.mk; then
+	sed -i -e '/^IMG_PREFIX:=/i BUILD_DATE := $(shell date +%Y%m%d)' \
+	       -e '/^IMG_PREFIX:=/ s/\($(SUBTARGET)\)/\1-$(BUILD_DATE)/' include/image.mk
+fi
+
+# ------------------------------------------------------------------
+# 2) Rust 工具链：不要下载 CI 预编译 LLVM
+# ------------------------------------------------------------------
+if [ -f feeds/packages/lang/rust/Makefile ]; then
+	sed -i 's/llvm\.download-ci-llvm=true/llvm.download-ci-llvm=false/g' feeds/packages/lang/rust/Makefile
+fi
+
+# ------------------------------------------------------------------
+# 3) 【核心】接入 Linux 7.3
+# ------------------------------------------------------------------
+K73="$GITHUB_WORKSPACE/kernel73"
+if [ ! -d "$K73" ]; then
+	echo "::error::找不到 $K73，无法接入 7.3 内核"
+	exit 1
+fi
+
+echo "--- 3.1 generic: kernel-7.3 / config-7.3 ---"
+cp -f "$K73/kernel-7.3" target/linux/generic/kernel-7.3
+cp -f "$K73/config-7.3" target/linux/generic/config-7.3
+echo "  $(tr '\n' ' ' < target/linux/generic/kernel-7.3)"
+
+echo "--- 3.2 generic: backport/hack/pending-7.3 置空 ---"
+# 7.3 上游已含所需功能，这几百个 6.12 backport 补丁不再需要
+for d in backport-7.3 hack-7.3 pending-7.3; do
+	mkdir -p "target/linux/generic/$d"
+done
+echo "  已建空目录（不移植 6.12 的 651 个补丁）"
+
+echo "--- 3.3 mediatek: patches-7.3 置空 ---"
+mkdir -p target/linux/mediatek/patches-7.3
+echo "  已建（零补丁即可编译，实测通过）"
+
+echo "--- 3.4 filogic: config-7.3 由 config-6.12 派生 ---"
+# 注意：mediatek 的 config 在子目标级，不是 target/linux/mediatek/config-6.12
+if [ -f target/linux/mediatek/filogic/config-6.12 ] && [ ! -f target/linux/mediatek/filogic/config-7.3 ]; then
+	cp target/linux/mediatek/filogic/config-6.12 target/linux/mediatek/filogic/config-7.3
+	echo "  已派生 $(wc -l < target/linux/mediatek/filogic/config-7.3) 行"
+fi
+# 其他子目标同样派生，避免 make 找不到 config-7.3
+for st in mt7622 mt7623 mt7629; do
+	if [ -f "target/linux/mediatek/$st/config-6.12" ] && [ ! -f "target/linux/mediatek/$st/config-7.3" ]; then
+		cp "target/linux/mediatek/$st/config-6.12" "target/linux/mediatek/$st/config-7.3"
+		echo "  已派生 $st/config-7.3"
+	fi
+done
+
+echo "--- 3.5 切 KERNEL_PATCHVER ---"
+sed -i 's/^KERNEL_PATCHVER:=.*/KERNEL_PATCHVER:=7.3/' target/linux/mediatek/Makefile
+grep -E 'KERNEL_PATCHVER' target/linux/mediatek/Makefile
+
+echo "--- 3.6 自检 ---"
+P73=1
+[ -f target/linux/generic/kernel-7.3 ] || { echo "  缺 kernel-7.3"; P73=0; }
+[ -f target/linux/generic/config-7.3 ] || { echo "  缺 config-7.3"; P73=0; }
+grep -q 'KERNEL_PATCHVER:=7.3' target/linux/mediatek/Makefile || { echo "  PATCHVER 未切换"; P73=0; }
+if [ $P73 = 0 ]; then
+	echo "::error::7.3 内核组件未正确就位，中止编译"
+	exit 1
+fi
+echo "  OK: 7.3 组件齐备"
+
+echo "DIY part 2 完成。"
