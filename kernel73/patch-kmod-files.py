@@ -130,10 +130,24 @@ def find_root(start):
 
 
 def find_kernel_tree(top):
-    """找到已解压的内核树（含 modules.builtin 与 .config）。"""
+    """找到已解压的内核树。
+
+    两级判定：
+      1. 严格：同时有 modules.builtin 与 .config —— 只有编过内核才会有；
+      2. 宽松：有 Makefile + include/linux + arch —— make target/linux/prepare
+         刚解压完就是这个状态。
+
+    必须宽松这一级：本脚本在 workflow 里紧跟 make target/linux/prepare 运行，
+    那时内核还没编译，严格条件永远不成立，B 段的 arch 变体裁剪就被整段跳过，
+    随后 package/kernel/linux 编译会报
+      ERROR: module '.../arch/arm64/crypto/sha512-arm64.ko' is missing.
+    """
     base = os.path.join(top, 'build_dir')
     if not os.path.isdir(base):
         return None
+
+    strict = None
+    loose = None
     for tgt in sorted(os.listdir(base)):
         if not tgt.startswith('target-'):
             continue
@@ -156,8 +170,13 @@ def find_kernel_tree(top):
                     continue
                 if (os.path.isfile(os.path.join(cand, 'modules.builtin')) and
                         os.path.isfile(os.path.join(cand, '.config'))):
-                    return cand
-    return None
+                    if strict is None:
+                        strict = cand
+                elif (os.path.isfile(os.path.join(cand, 'Makefile')) and
+                        os.path.isdir(os.path.join(cand, 'include', 'linux'))):
+                    if loose is None:
+                        loose = cand
+    return strict or loose
 
 
 def load_builtin(kdir):
@@ -658,6 +677,12 @@ def main():
     kdir = find_kernel_tree(root)
     if not kdir:
         print('  跳过：找不到已解压的内核树（需先 make target/linux/prepare）')
+    elif not os.path.isfile(os.path.join(kdir, 'modules.builtin')):
+        # B/C 段靠"模块文件是否真存在"判断 7.3 有没有该模块。内核还没编译时
+        # 所有 .ko 都不存在，若照常跑会把整批变体块当成"7.3 已删除"而误裁，
+        # 所以必须先跳过，等 make target/linux/compile 之后再跑一次。
+        print('  跳过：内核尚未编译（缺 modules.builtin），'
+              'B/C 段需在 make target/linux/compile 之后运行')
     else:
         print('  内核树: %s' % kdir)
         selected = load_selected_kmods(root)

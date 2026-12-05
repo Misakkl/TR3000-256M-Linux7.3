@@ -346,9 +346,14 @@ jobs:
 
           # diy-part2.sh 里已经跑过一次 patch-kmod-files.py，但那时代码树还没解压，
           # 它的 B) 段（arch 变体裁剪）会打印「跳过：找不到已解压的内核树」。
-          # 现在内核树有了，必须再跑一次，否则 crypto-sha512/aarch64 这类变体的
-          # FILES 仍指向 7.3 已经不生成的 arch/arm64/crypto/*.ko，打包阶段报
+          # B/C 段靠"模块文件是否真存在"判断 7.3 有没有该模块，所以必须在
+          # **内核编译完成之后**才跑。这里先单独把内核编出来（反正全量编译也要编），
+          # 再跑对齐，否则 crypto-sha512/aarch64 这类变体的 FILES 仍指向 7.3 已经
+          # 不生成的 arch/arm64/crypto/*.ko，打包阶段报
           #   ERROR: module '.../arch/arm64/crypto/sha512-arm64.ko' is missing.
+          make target/linux/compile -j$(nproc) \
+            || make target/linux/compile -j1 V=s \
+            || { echo "::error::内核编译失败，无法对齐 kmod 定义"; exit 1; }
           python3 "$GITHUB_WORKSPACE/kernel73/patch-kmod-files.py" . \
             || { echo "::error::kmod 定义对齐失败"; exit 1; }
           grep -q 'KernelPackage/crypto-sha512/aarch64: 7.3 已无该 arch 模块' \
