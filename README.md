@@ -41,7 +41,7 @@ OBJCOPY arch/arm64/boot/Image
 > 驱动在上游 `drivers/net/phy/realtek.c` 里本来就有，
 > **不需要** mtk-2p5ge.c（那是 MT7988 内置 PHY）也不需要 an8855 补丁（TR3000 不用那个交换机）。
 
-## 唯一要补的：mt7981b.dtsi 的 3 处
+## 一、mt7981b.dtsi 的 3 处（共 11 行）
 
 TR3000 的 DTS 编译时实测报：
 
@@ -66,12 +66,40 @@ Error: Label or path ubi not found           (级联自 spi_nand)
 
 修补后 dtc 编译通过，产出 DTB 13627 字节，只剩 `reg_format` 之类 warning。
 
+## 二、其它 9 类必须补的适配
+
+7.3 相比 6.12 删改了不少东西，光换内核版本号是编不出来的。下面每一条都是
+**本地全量编译真实报错**追出来的，已全部固化进脚本：
+
+| # | 症状 | 根因 | 修法 |
+| --- | --- | --- | --- |
+| 1 | `arch/arm64/crypto/sha512-arm64.ko is missing` | `crypto.mk` 的 `KernelPackage/crypto-sha512/aarch64` 变体仍指向 7.3 已移除的 arch 模块（变体名恰好等于 `$(ARCH)` 所以会生效） | `patch-kmod-files.py` B 段整块裁掉 4 个变体 |
+| 2 | `module '.../net/ipv4/netfilter/ip_tables.ko' is missing` | 7.3 把 `ip_tables.o` 改成只由新的 `CONFIG_IP_NF_IPTABLES_LEGACY` 编译 | 在 `config-7.3` 打开 `NETFILTER_XTABLES_LEGACY=y` + 三个 `*_TABLES_LEGACY=m` |
+| 3 | `symbol 'ieee80211_txq_schedule_start' undefined`（suppressed 72） | 7.3 modpost 在 `Module.symvers` 写**相对路径**，`kernel.mk` 按绝对路径 grep → 符号表 0 字节 | `patches-build/100-kernel-mk-symvers-relative-path.patch` 加兜底 |
+| 4 | `isp.c: fatal error: linux/atmsvc.h` | 7.3 删了 11 个 `uapi/linux/atm*.h` | `patches-linux-atm/200-…patch` 带回 10 个头（`atmoam.h` 用不到，oamd 不参与构建） |
+| 5 | `'ATM_GETADDR' undeclared` | 7.3 删了 4 个 ATM 地址 ioctl | `patches/100-linux-atm-atmdev-7.3-compat.patch` |
+| 6 | `error: unknown type name '__u128'`（libbpf） | libbpf 自带精简版 `include/linux/types.h`，`-I.` 优先于工具链 | `patches-libbpf/100-…patch` 补两个 typedef |
+| 7 | `'struct net_device' has no member named 'ieee80211_ptr'` | 7.3 该成员守卫从 `CFG80211_HEADERS`（已删）改成 `CFG80211`，而本固件 cfg80211 来自 backports | `patches-kernel/100-netdevice-…patch` 去掉守卫 |
+| 8 | `strncpy` / `NF_IP_PRI_FIRST` / `broadcast_uevent` / `gpiod_toggle_active_low` 一堆未声明 | 7.3 删/改了这些内核接口 | `patches-open-app-filter/100-…`、`patch-uevent.py`、`patch-gpio-button-hotplug.py` |
+| 9 | `linux/fitblk.h: No such file` | 7.3 删了该 uapi 头，但 ioctl 号不变 | `patch-fitblk.py` 用 `__has_include` 兜底 |
+
+另外 **`compile-dtb` 会编本 subtarget 全部 200 多个机型的 DTB**，其中别人的
+DTS 在 7.3 下大量报错（`Label or path serial1 not found`、`No such file` 等）。
+`patch-dts-only.py` 给 `include/image.mk` 加 `DTS_ONLY` 过滤，只编本合同机型的；
+顺带删掉 7.3 dtc 已不存在的 `-Wno-graph_child_address`。
+
 ## 关键文件
 
 ```
 kernel73/kernel-7.3              LINUX_VERSION / hash（7.3.7）
 kernel73/config-7.3              generic 基线内核配置（7840 行）
 kernel73/patch-mt7981-dtsi.py    mt7981b.dtsi 的 3 处修补
+kernel73/patch-uevent.py         恢复 broadcast_uevent / uevent_next_seqnum
+kernel73/patch-gpio-button-hotplug.py  适配 7.3 GPIO API
+kernel73/patch-fitblk.py         fitblk.h 缺失兜底
+kernel73/patch-dts-only.py       只编本机型 DTB
+kernel73/patch-kmod-files.py     kmod 改名 / 变体裁剪 / 补依赖
+kernel73/patches*/               6 组补丁（linux-atm / libbpf / kernel / mac80211 / open-app-filter / build）
 diy-part2.sh                     注入 7.3 组件 + 切 KERNEL_PATCHVER
 ```
 
@@ -81,14 +109,22 @@ diy-part2.sh                     注入 7.3 组件 + 切 KERNEL_PATCHVER
 2. 建**空**的 `backport-7.3` / `hack-7.3` / `pending-7.3`（不移植 651 个补丁）
 3. 建**空**的 `mediatek/patches-7.3`（零补丁）
 4. `filogic/config-6.12` → `config-7.3`（注意 config 在子目标级）
-5. `KERNEL_PATCHVER := 7.3`
-6. 自检，失败即中止
+5. 打开 legacy netfilter 四个符号（上面第 2 条）
+6. 注入 6 组补丁 + 跑 4 个 python 修补脚本
+7. `KERNEL_PATCHVER := 7.3`
+8. 自检，失败即中止
 
-workflow 里的防护：
+workflow 里的防护（顺序很关键）：
 
 - 用 `CONFIG_LINUX_7_3=y` 校验内核版本
   （注意：这版 OpenWrt **没有** `make kernelversion` 目标，用它会导致构建失败）
-- `make target/linux/prepare` 解压内核后调用 dtsi 修补脚本，再校验修补生效
+- `make target/linux/prepare` 解压内核 → 补 dtsi / uevent
+- **`make tools/install` + `make toolchain/install`**：`target/linux/compile`
+  不会自己编工具链，跳过这两步会立刻报
+  `C compiler 'aarch64-openwrt-linux-musl-gcc' not found`
+- **`make target/linux/compile`** 先把内核编出来，再跑 `patch-kmod-files.py`
+  （它的 B/C 段靠"`.ko` 是否真存在"判断，内核没编时无法工作）
+- 校验 `crypto.mk` 里变体确实被裁剪，才继续全量 `make -j`
 - 产物目录自动探测
 
 ## 硬件参数
@@ -129,14 +165,27 @@ sysupgrade -n /tmp/*-squashfs-sysupgrade.bin
 > 分区：`BL2@0x0(1M)` `u-boot-env@0x100000(512k)` `Factory@0x180000(2M)`
 > `bdinfo@0x380000(256k)` `FIP@0x3c0000(2M)` `ubi@0x5c0000`
 
+## 已验证到什么程度
+
+**本地（WSL，全新 clone 的 `openwrt-25.12` 上从零跑完整套脚本）**：
+
+| 项 | 结果 |
+| --- | --- |
+| 内核 | `Linux version 7.3.7`，`CONFIG_LINUX_7_3=y` |
+| 固件 | `…cudy_tr3000-256mb-v1-squashfs-sysupgrade.bin` 28,324,138 B |
+| initramfs | 25,553,944 B |
+| 包数 | 349 |
+| kmod | `kmod-mac80211 7.3.7.6.18.55-r2`、`kmod-mt76-core 7.3.7.2026.03.19~39c960c3-r3` |
+| DTB 分区 | BL2 1M / u-boot-env 512k / Factory 2M / bdinfo 256k / FIP 2M / ubi 230M，与实机逐项一致 |
+
 ## 已知风险
 
-- **整机镜像未验证**：内核编译通过、DTB 编译通过，但完整固件、启动、
-  无线/加速功能都还没在真机跑过
+- **整机镜像未在真机验证**：能编出、DTB 分区对得上，但还没刷进路由器跑过，
+  无线、2.5G 协商、硬件加速都未实测
 - `config-7.3` 由 `config-6.12` 派生，7.3 新增/删除的符号被 defconfig 自动修正，
-  可能有 warning 或功能缺失
-- 部分 OpenWrt 专有内核补丁（fitblk、nft 优化等）未移植，按编译报错再补
+  可能有功能缺失
 - 7.3 的 dtc 校验比 6.12 严格，会有 `reg_format` 之类 warning（不影响启动）
+- 上游 OpenWrt 一旦正式换内核，本仓库的这些补丁需要重新评估（多数可以删掉）
 
 ## 致谢
 
