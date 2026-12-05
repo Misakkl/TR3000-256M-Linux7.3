@@ -8,8 +8,10 @@ feeds.conf.default text eol=lf
 # 补丁脚本带 shebang，CRLF 会让 #!/usr/bin/env python3 失效
 *.py            text eol=lf
 
-# 补丁文件必须 LF：CRLF 会让 patch 报 "trailing whitespace" / 上下文不匹配
-*.patch         text eol=lf
+# 补丁不做换行转换：
+#   - 本仓库下面的补丁自己就是 LF，不需要强制
+#   - open-app-filter 的补丁里包含 CRLF 源码行，强制 LF 会把 \r 吃掉导致补丁失效
+*.patch         -text
 
 # 但 Windows 批处理必须保持 CRLF
 *.bat           text eol=crlf
