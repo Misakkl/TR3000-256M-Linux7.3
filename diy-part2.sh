@@ -198,6 +198,16 @@ else
     echo "    已就位"
 fi
 
+echo "--- 3.69 只为本机型构建 DTB/DTBO ---"
+# OpenWrt 的 Device/Build/dtb|dtbo 会为本 subtarget 的**每一个**机型注册 DTB 目标，
+# compile-dtb 又依赖全部这些目标，于是 200 多个机型的 DTS 都要编一遍。
+# 那些 DTS 是照 6.12 的 dtsi 写的，换 7.3 后纷纷报错（label 找不到、dtso 被删），
+# 例如：
+#   Error: mt7988a-smartrg-mt-stuart.dtsi:797.1-9 Label or path serial1 not found
+#   cc1: fatal error: .../mt7986a-bananapi-bpi-r3-respeaker-2mics.dtso: No such file
+# 它们跟本固件毫无关系。这个脚本给 image.mk 加 DTS_ONLY 开关，只编本机型的。
+python3 "$K73/patch-dts-only.py" .
+
 echo "--- 3.8 自检 ---"
 P73=1
 [ -f target/linux/generic/kernel-7.3 ] || { echo "  缺 kernel-7.3"; P73=0; }
@@ -208,6 +218,7 @@ grep -q 'KERNEL_PATCHVER:=7.3' target/linux/mediatek/Makefile || { echo "  PATCH
 [ -f feeds/packages/net/open-app-filter/patches/100-open-app-filter-kernel-7.3-compat.patch ] || { echo "  open-app-filter 补丁未注入"; P73=0; }
 grep -qF 'if [ ! -s $(PKG_BUILD_DIR)/Module.symvers.tmp ]' include/kernel.mk || { echo "  kernel.mk symvers 补丁未应用"; P73=0; }
 if grep -q 'Wno-graph_child_address' include/image.mk; then echo "  dtc 检查名未适配 7.3"; P73=0; fi
+grep -q 'DTS_ONLY := mt7981b-cudy-tr3000-256mb-v1' target/linux/mediatek/image/Makefile || { echo "  DTB 未限定到本机型"; P73=0; }
 if [ $P73 = 0 ]; then
 	echo "::error::7.3 内核组件未正确就位，中止编译"
 	exit 1
