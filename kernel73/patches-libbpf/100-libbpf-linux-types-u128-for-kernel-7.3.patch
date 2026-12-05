@@ -1,0 +1,47 @@
+From: Misakkl <misakka@de5.net>
+Subject: [PATCH] libbpf: 自带 linux/types.h 补上 __u128/__s128（内核 7.3 需要）
+
+Linux 7.3 起 aarch64 的 asm/ptrace.h 使用了 __u128：
+
+  struct user_fpsimd_state { __u128 vregs[32]; ... };
+  struct user_pac_address_keys { __u128 apiakey; ... };
+  struct user_pac_generic_keys { __u128 apgakey; };
+
+libbpf 自带一份精简的 include/linux/types.h，早于该改动，没有这两个
+typedef；而它的 include guard 是 __LINUX_TYPES_H，与内核的 _LINUX_TYPES_H
+不同，会把后续对 <linux/types.h> 的包含整个挡掉。于是 libbpf.c 通过
+
+  libbpf.c -> <linux/bpf_perf_event.h> -> <asm/bpf_perf_event.h>
+           -> <asm/ptrace.h> -> <linux/types.h>（命中 libbpf 这份）
+           -> __u128 未定义
+
+编译失败：
+
+  asm/ptrace.h:96:9: error: unknown type name '__u128'; did you mean '__u32'?
+
+这里按内核 include/uapi/linux/types.h 的写法补上同样的定义，仍然用
+__SIZEOF_INT128__ 守住，不影响不支持 __int128 的编译器。
+
+--- a/include/linux/types.h
++++ b/include/linux/types.h
+@@ -12,6 +12,20 @@
+ #include <asm/types.h>
+ #include <asm/posix_types.h>
+ 
++/*
++ * Linux 7.3 起 aarch64 的 asm/ptrace.h 使用了 __u128/__s128
++ * （struct user_fpsimd_state.vregs、PAC 密钥等）。
++ * 本文件是 libbpf 自带的精简副本，早于该改动，缺这两个 typedef；
++ * 而它的 include guard（__LINUX_TYPES_H）与内核的 _LINUX_TYPES_H 不同，
++ * 会把后续的 <linux/types.h> 包含挡在门外，于是编译报
++ *   error: unknown type name '__u128'
++ * 这里按内核 include/uapi/linux/types.h 的写法补上同样的定义。
++ */
++#ifdef __SIZEOF_INT128__
++typedef signed __int128 __s128 __attribute__((aligned(16)));
++typedef unsigned __int128 __u128 __attribute__((aligned(16)));
++#endif
++
+ #define __bitwise__
+ #define __bitwise __bitwise__
+ 

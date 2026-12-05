@@ -82,6 +82,42 @@ for st in mt7622 mt7623 mt7629; do
 	fi
 done
 
+echo "--- 3.45 filogic: 恢复内核 7.3 拆出去的 legacy netfilter 表 ---"
+# 7.3 把传统 iptables/ip6tables/ebtables 的核心模块拆到新符号后面：
+#   net/ipv4/netfilter/Makefile:28  obj-$(CONFIG_IP_NF_IPTABLES_LEGACY) += ip_tables.o
+#   net/ipv6/netfilter/Makefile:7   obj-$(CONFIG_IP6_NF_IPTABLES_LEGACY) += ip6_tables.o
+#   net/bridge/netfilter/Makefile:12 obj-$(CONFIG_BRIDGE_NF_EBTABLES_LEGACY) += ebtables.o
+# 而这三个符号都 depends on NETFILTER_XTABLES_LEGACY（默认 n）。OpenWrt 的
+# kmod 包（kmod-nf-ipt 等）仍按 6.12 的符号组织，FILES 指向 ip_tables.ko，
+# 于是打包阶段报：
+#   ERROR: module '.../net/ipv4/netfilter/ip_tables.ko' is missing.
+#   ERROR: package/kernel/linux failed to build.
+# 把 legacy 打开即可恢复 6.12 的行为（NETFILTER_XTABLES_LEGACY 依赖 !PREEMPT_RT，
+# 本配置未开 PREEMPT_RT，可以开）。
+FILOGIC_CFG=target/linux/mediatek/filogic/config-7.3
+if [ -f "$FILOGIC_CFG" ]; then
+    for sym in \
+        'CONFIG_NETFILTER_XTABLES_LEGACY=y' \
+        'CONFIG_IP_NF_IPTABLES_LEGACY=m' \
+        'CONFIG_IP6_NF_IPTABLES_LEGACY=m' \
+        'CONFIG_BRIDGE_NF_EBTABLES_LEGACY=m'
+    do
+        name="${sym%%=*}"
+        if grep -q "^${name}=" "$FILOGIC_CFG"; then
+            sed -i "s|^${name}=.*|${sym}|" "$FILOGIC_CFG"
+        elif grep -q "^# ${name} is not set" "$FILOGIC_CFG"; then
+            sed -i "s|^# ${name} is not set|${sym}|" "$FILOGIC_CFG"
+        else
+            echo "$sym" >> "$FILOGIC_CFG"
+        fi
+    done
+    echo "  legacy netfilter 符号已就位"
+    grep -E 'XTABLES_LEGACY|IPTABLES_LEGACY|EBTABLES_LEGACY' "$FILOGIC_CFG"
+else
+    echo "::error::缺 $FILOGIC_CFG"
+    exit 1
+fi
+
 echo "--- 3.5 切 KERNEL_PATCHVER ---"
 sed -i 's/^KERNEL_PATCHVER:=.*/KERNEL_PATCHVER:=7.3/' target/linux/mediatek/Makefile
 grep -E 'KERNEL_PATCHVER' target/linux/mediatek/Makefile
@@ -102,6 +138,51 @@ if [ -d "$ATM_SRC" ] && [ -f "$ATM_PATCH" ]; then
     ls -l "$ATM_SRC/patches/"
 else
     echo "::error::linux-atm 补丁缺失或路径不对"
+    exit 1
+fi
+
+# 7.3 把 11 个 ATM uapi 头文件从 include/uapi/linux 里删了，而 linux-atm
+# 的 sigd/switch/test/debug/maint/arpd/led/mpoad 都还在用（实测报错：
+#   isp.c:19:10: fatal error: linux/atmsvc.h: No such file or directory）。
+# 这 10 个头自 2.2 起 ABI 没变过，直接从 6.12 取回放进 src/include/linux/，
+# 包编译行带 -I../../src/include，所以 <linux/atmXXX.h> 能解析到。
+# 第 11 个 atmoam.h 只有 src/oamd 用，而 oamd 是 EXTRA_PROGRAMS（automake
+# 的 all 不编译它），不需要。
+ATM_HDRS="$K73/patches-linux-atm"
+if [ -d "$ATM_SRC" ] && [ -d "$ATM_HDRS" ]; then
+    echo "  linux-atm uapi 头文件补丁"
+    for ah in "$ATM_HDRS"/*.patch; do
+        [ -f "$ah" ] || { echo "::error::找不到 linux-atm 头文件补丁"; exit 1; }
+        cp -f "$ah" "$ATM_SRC/patches/"
+        echo "    $(basename "$ah")"
+    done
+else
+    echo "::error::linux-atm 头文件补丁目录缺失"
+    exit 1
+fi
+
+echo "--- 3.56 libbpf 自带头文件补 __u128（内核 7.3） ---"
+# 7.3 起 aarch64 的 asm/ptrace.h 用了 __u128（user_fpsimd_state.vregs、
+# user_pac_*_keys 等）。libbpf 自带一份精简的 include/linux/types.h，早于
+# 该改动，而且它的 include guard 是 __LINUX_TYPES_H（内核是 _LINUX_TYPES_H），
+# 会把后续对 <linux/types.h> 的包含整个挡在门外，libbpf.c 经
+#   <linux/bpf_perf_event.h> -> <asm/bpf_perf_event.h> -> <asm/ptrace.h>
+# 就报：
+#   asm/ptrace.h:96:9: error: unknown type name '__u128'
+# 补丁按内核 include/uapi/linux/types.h 的写法补上 __s128/__u128，
+# 仍用 __SIZEOF_INT128__ 守住，不影响不支持 __int128 的编译器。
+LIBBPF_SRC=package/libs/libbpf
+LIBBPF_PATCHES="$K73/patches-libbpf"
+if [ -d "$LIBBPF_SRC" ] && [ -d "$LIBBPF_PATCHES" ]; then
+    mkdir -p "$LIBBPF_SRC/patches"
+    echo "  libbpf __u128 补丁"
+    for lbp in "$LIBBPF_PATCHES"/*.patch; do
+        [ -f "$lbp" ] || { echo "::error::找不到 libbpf 补丁"; exit 1; }
+        cp -f "$lbp" "$LIBBPF_SRC/patches/"
+        echo "    $(basename "$lbp")"
+    done
+else
+    echo "::error::libbpf 补丁目录缺失"
     exit 1
 fi
 
@@ -219,6 +300,10 @@ grep -q 'KERNEL_PATCHVER:=7.3' target/linux/mediatek/Makefile || { echo "  PATCH
 grep -qF 'if [ ! -s $(PKG_BUILD_DIR)/Module.symvers.tmp ]' include/kernel.mk || { echo "  kernel.mk symvers 补丁未应用"; P73=0; }
 if grep -q 'Wno-graph_child_address' include/image.mk; then echo "  dtc 检查名未适配 7.3"; P73=0; fi
 grep -q 'DTS_ONLY := mt7981b-cudy-tr3000-256mb-v1' target/linux/mediatek/image/Makefile || { echo "  DTB 未限定到本机型"; P73=0; }
+[ -f package/network/utils/linux-atm/patches/200-linux-atm-uapi-headers-removed-in-7.3.patch ] || { echo "  linux-atm 头文件补丁未注入"; P73=0; }
+grep -q '^CONFIG_NETFILTER_XTABLES_LEGACY=y' target/linux/mediatek/filogic/config-7.3 || { echo "  legacy netfilter 未启用"; P73=0; }
+grep -q '^CONFIG_IP_NF_IPTABLES_LEGACY=m' target/linux/mediatek/filogic/config-7.3 || { echo "  legacy iptables 未启用"; P73=0; }
+[ -f package/libs/libbpf/patches/100-libbpf-linux-types-u128-for-kernel-7.3.patch ] || { echo "  libbpf __u128 补丁未注入"; P73=0; }
 if [ $P73 = 0 ]; then
 	echo "::error::7.3 内核组件未正确就位，中止编译"
 	exit 1
