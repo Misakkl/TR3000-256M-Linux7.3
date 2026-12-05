@@ -1,0 +1,302 @@
+--- a/oaf/src/app_filter.c
++++ b/oaf/src/app_filter.c
+@@ -36,6 +36,22 @@
+ #include "af_user_config.h"
+ #include "af_whitelist_config.h"
+ 
++/*
++ * Linux 7.3 从内核 API 中删除了 strncpy 这个接口（只保留 strncpy_from_user）。
++ * 这里给出语义完全一致的替代：最多拷贝 n 字节，不足 n 的部分补 '\0'。
++ */
++static inline char *af_strncpy(char *dst, const char *src, size_t n)
++{
++	size_t i;
++
++	for (i = 0; i < n && src[i]; i++)
++		dst[i] = src[i];
++	for (; i < n; i++)
++		dst[i] = '\0';
++
++	return dst;
++}
++
+ MODULE_LICENSE("GPL");
+ MODULE_AUTHOR("destan19@126.com");
+ MODULE_DESCRIPTION("app filter module");
+@@ -120,7 +136,7 @@
+ 			if (*p == '|')
+ 			{
+ 				memset(pos, 0x0, sizeof(pos));
+-				strncpy(pos, begin, p - begin);
++				af_strncpy(pos, begin, p - begin);
+ 				k_sscanf(pos, "%d:%x", &index, &value);
+ 				begin = p + 1;
+ 				node->pos_info[node->pos_num].pos = index;
+@@ -132,7 +148,7 @@
+ 		}
+ 
+ 		if (begin != dict)
+-			strncpy(pos, begin, p - begin);
++			af_strncpy(pos, begin, p - begin);
+ 		else
+ 			strcpy(pos, dict);
+ 
+@@ -222,7 +238,7 @@
+ 		if (*p != '|')
+ 			continue;
+ 		memset(one_port_buf, 0x0, sizeof(one_port_buf));
+-		strncpy(one_port_buf, begin, p - begin);
++		af_strncpy(one_port_buf, begin, p - begin);
+ 		if (0 == parse_range_value(one_port_buf, &info->range_list[info->num]))
+ 		{
+ 			info->num++;
+@@ -231,7 +247,7 @@
+ 		begin = p + 1;
+ 	}
+ 	memset(one_port_buf, 0x0, sizeof(one_port_buf));
+-	strncpy(one_port_buf, begin, p - begin);
++	af_strncpy(one_port_buf, begin, p - begin);
+ 	if (0 == parse_range_value(one_port_buf, &info->range_list[info->num]))
+ 	{
+ 		info->num++;
+@@ -315,30 +331,30 @@
+ 		{
+ 
+ 		case AF_PROTO_PARAM_INDEX:
+-			strncpy(proto_str, begin, p - begin);
++			af_strncpy(proto_str, begin, p - begin);
+ 			break;
+ 		case AF_SRC_PORT_PARAM_INDEX:
+-			strncpy(src_port_str, begin, p - begin);
++			af_strncpy(src_port_str, begin, p - begin);
+ 			break;
+ 		case AF_DST_PORT_PARAM_INDEX:
+-			strncpy(dst_port_str, begin, p - begin);
++			af_strncpy(dst_port_str, begin, p - begin);
+ 			break;
+ 
+ 		case AF_HOST_URL_PARAM_INDEX:
+-			strncpy(host_url, begin, p - begin);
++			af_strncpy(host_url, begin, p - begin);
+ 			break;
+ 
+ 		case AF_REQUEST_URL_PARAM_INDEX:
+-			strncpy(request_url, begin, p - begin);
++			af_strncpy(request_url, begin, p - begin);
+ 			break;
+ 		case AF_DICT_PARAM_INDEX:
+-			strncpy(dict, begin, p - begin);
++			af_strncpy(dict, begin, p - begin);
+ 			break;
+ 		case AF_STR_PARAM_INDEX:
+-			strncpy(search_str, begin, p - begin);
++			af_strncpy(search_str, begin, p - begin);
+ 			break;
+ 		case AF_IGNORE_PARAM_INDEX:
+-			strncpy(tmp_buf, begin, p - begin);
++			af_strncpy(tmp_buf, begin, p - begin);
+ 			ignore = k_atoi(tmp_buf);
+ 			break;
+ 		}
+@@ -348,11 +364,11 @@
+ 
+ 	// old version
+ 	if (param_num == AF_DICT_PARAM_INDEX){
+-		strncpy(dict, begin, p - begin);
++		af_strncpy(dict, begin, p - begin);
+ 	}
+ 	// new version
+ 	if (param_num == AF_IGNORE_PARAM_INDEX){
+-		strncpy(tmp_buf, begin, p - begin);
++		af_strncpy(tmp_buf, begin, p - begin);
+ 		ignore = k_atoi(tmp_buf);
+ 	}
+ 
+@@ -411,7 +427,7 @@
+ 	}
+ 
+ 	if (pos && len)
+-		strncpy(feature_buf, pos, len);
++		af_strncpy(feature_buf, pos, len);
+ 	p = feature_buf;
+ 	begin = feature_buf;
+ 
+@@ -517,7 +533,7 @@
+ 				continue;
+ 			}
+ 			memset(line, 0x0, sizeof(line));
+-			strncpy(line, begin, p - begin);
++			af_strncpy(line, begin, p - begin);
+ 			af_init_feature(line);
+ 			begin = p + 1;
+ 		}
+@@ -528,7 +544,7 @@
+ 		if (p - begin < MIN_FEATURE_LINE_LEN || p - begin > MAX_FEATURE_LINE_LEN)
+ 			return 0;
+ 		memset(line, 0x0, sizeof(line));
+-		strncpy(line, begin, p - begin);
++		af_strncpy(line, begin, p - begin);
+ 		af_init_feature(line);
+ 		begin = p + 1;
+ 	}
+@@ -560,7 +576,7 @@
+ 		printk("warn, feature data len = %d\n", len);
+ 		return;
+ 	}
+-	strncpy(feature, data, len);
++	af_strncpy(feature, data, len);
+ 	AF_INFO("add feature %s\n", feature);
+ 	af_init_feature(feature);
+ }
+@@ -937,16 +953,16 @@
+ 	if (flow->https.match == AF_TRUE && flow->https.url_pos)
+ 	{
+ 		if (flow->https.url_len >= MAX_URL_MATCH_LEN)
+-			strncpy(reg_url_buf, flow->https.url_pos, MAX_URL_MATCH_LEN - 1);
++			af_strncpy(reg_url_buf, flow->https.url_pos, MAX_URL_MATCH_LEN - 1);
+ 		else
+-			strncpy(reg_url_buf, flow->https.url_pos, flow->https.url_len);
++			af_strncpy(reg_url_buf, flow->https.url_pos, flow->https.url_len);
+ 	}
+ 	else if (flow->http.match == AF_TRUE && flow->http.host_pos)
+ 	{
+ 		if (flow->http.host_len >= MAX_URL_MATCH_LEN)
+-			strncpy(reg_url_buf, flow->http.host_pos, MAX_URL_MATCH_LEN - 1);
++			af_strncpy(reg_url_buf, flow->http.host_pos, MAX_URL_MATCH_LEN - 1);
+ 		else
+-			strncpy(reg_url_buf, flow->http.host_pos, flow->http.host_len);
++			af_strncpy(reg_url_buf, flow->http.host_pos, flow->http.host_len);
+ 	}
+ 	if (strlen(reg_url_buf) > 0 && strlen(node->host_url) > 0 && regexp_match(node->host_url, reg_url_buf))
+ 	{
+@@ -960,9 +976,9 @@
+ 	{
+ 		memset(reg_url_buf, 0x0, sizeof(reg_url_buf));
+ 		if (flow->http.url_len >= MAX_URL_MATCH_LEN)
+-			strncpy(reg_url_buf, flow->http.url_pos, MAX_URL_MATCH_LEN - 1);
++			af_strncpy(reg_url_buf, flow->http.url_pos, MAX_URL_MATCH_LEN - 1);
+ 		else
+-			strncpy(reg_url_buf, flow->http.url_pos, flow->http.url_len);
++			af_strncpy(reg_url_buf, flow->http.url_pos, flow->http.url_len);
+ 		if (strlen(reg_url_buf) > 0 && strlen(node->request_url) && regexp_match(node->request_url, reg_url_buf))
+ 		{
+ 			AF_DEBUG("match request:%s   reg:%s appid=%d\n",
+@@ -1069,7 +1085,7 @@
+ 				AF_LMT_INFO("match feature, appid=%d, feature = %s\n", node->app_id, node->feature);
+ 				flow->app_id = node->app_id;
+ 				flow->feature = node;
+-				strncpy(flow->app_name, node->app_name, sizeof(flow->app_name) - 1);
++				af_strncpy(flow->app_name, node->app_name, sizeof(flow->app_name) - 1);
+ 				feature_list_read_unlock();
+ 				return AF_TRUE;
+ 			}
+--- a/oaf/src/af_client_fs.c
++++ b/oaf/src/af_client_fs.c
+@@ -23,6 +23,22 @@
+ #include "cJSON.h"
+ #include "af_log.h"
+ #include "af_client.h"
++
++/*
++ * Linux 7.3 从内核 API 中删除了 strncpy 这个接口（只保留 strncpy_from_user）。
++ * 这里给出语义完全一致的替代：最多拷贝 n 字节，不足 n 的部分补 '\0'。
++ */
++static inline char *af_strncpy(char *dst, const char *src, size_t n)
++{
++	size_t i;
++
++	for (i = 0; i < n && src[i]; i++)
++		dst[i] = src[i];
++	for (; i < n; i++)
++		dst[i] = '\0';
++
++	return dst;
++}
+ extern char *ipv6_to_str(const struct in6_addr *addr, char *str);
+ 
+ extern struct list_head af_client_list_table[MAX_AF_CLIENT_HASH_SIZE];
+@@ -205,7 +221,7 @@
+ 		visiting_app = node->visiting.visiting_app;
+ 	}
+ 	if ( af_get_timestamp_sec()  - node->visiting.url_time < 120 ){
+-		strncpy(visiting_url, node->visiting.visiting_url, sizeof(visiting_url));
++		af_strncpy(visiting_url, node->visiting.visiting_url, sizeof(visiting_url));
+ 	}
+ 	else{
+ 		strcpy(visiting_url, "none");
+--- a/oaf/src/af_utils.c
++++ b/oaf/src/af_utils.c
+@@ -6,6 +6,22 @@
+ #include <linux/string.h>
+ #include <linux/version.h>
+ #include "af_utils.h"
++
++/*
++ * Linux 7.3 从内核 API 中删除了 strncpy 这个接口（只保留 strncpy_from_user）。
++ * 这里给出语义完全一致的替代：最多拷贝 n 字节，不足 n 的部分补 '\0'。
++ */
++static inline char *af_strncpy(char *dst, const char *src, size_t n)
++{
++	size_t i;
++
++	for (i = 0; i < n && src[i]; i++)
++		dst[i] = src[i];
++	for (; i < n; i++)
++		dst[i] = '\0';
++
++	return dst;
++}
+ #define MAX_DUMP_STR_LEN 256
+ 
+ u_int32_t af_get_timestamp_sec(void)
+@@ -55,7 +71,7 @@
+ 	if ((s != start) || (bk != last))
+ 	{
+ 		len = last - start + 1;
+-		strncpy(s, start, len);
++		af_strncpy(s, start, len);
+ 		s[len] = '\0';
+ 	}
+ 	return s;
+@@ -80,7 +96,7 @@
+ 		len = MAX_DUMP_STR_LEN - 1;
+ 	}
+ 	printk("%s: ",name);
+-	strncpy(buf, p, len);
++	af_strncpy(buf, p, len);
+ 	printk("[%s]\n", buf);
+ }
+ int isprint_char(unsigned char c)
+--- a/oaf/src/af_client.c
++++ b/oaf/src/af_client.c
+@@ -18,6 +18,7 @@
+ #include <linux/device.h>
+ #include <linux/list.h>
+ #include <linux/netfilter_ipv6.h>
++#include <linux/netfilter_ipv4.h>
+ #include <linux/ipv6.h>
+ #include <linux/in6.h>
+ #include <linux/timer.h>
+@@ -29,6 +30,22 @@
+ #include "app_filter.h"
+ #include "cJSON.h"
+ 
++/*
++ * Linux 7.3 从内核 API 中删除了 strncpy 这个接口（只保留 strncpy_from_user）。
++ * 这里给出语义完全一致的替代：最多拷贝 n 字节，不足 n 的部分补 '\0'。
++ */
++static inline char *af_strncpy(char *dst, const char *src, size_t n)
++{
++	size_t i;
++
++	for (i = 0; i < n && src[i]; i++)
++		dst[i] = src[i];
++	for (; i < n; i++)
++		dst[i] = '\0';
++
++	return dst;
++}
++
+ DEFINE_RWLOCK(af_client_lock);
+ 
+ u32 total_client = 0;

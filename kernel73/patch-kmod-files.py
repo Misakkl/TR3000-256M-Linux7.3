@@ -683,8 +683,162 @@ def main():
             n = fix_kmod_depends(root, kdir, selected, dry)
             print('  补充 %d 个包' % n if n else '  无需补充')
 
+            print('--- E) backports/mt76 补跨包 DEPENDS ---')
+            n = fix_backports_depends(root, kdir, selected, dry)
+            print('  补充 %d 个包' % n if n else '  无需补充')
+
     print('OK: kmod 定义已对齐 7.3')
     return 0
+
+
+# ---------------------------------------------------------------- E) 段
+# kmod-mac80211 / kmod-cfg80211 / kmod-mt76* 不在 package/kernel/linux/modules/
+# 下，而在各自的 package 里，且 FILES 用 $(PKG_BUILD_DIR) 而不是 $(LINUX_DIR)。
+# D) 段只扫 MODULES_DIR，所以这类包漏判。E) 段按 **模块 basename** 建索引
+# （libarc4.ko -> kmod-crypto-arc4），把跨包的缺失依赖补上。
+EXTRA_MKFILES = [
+    'package/kernel/mac80211/Makefile',
+    'package/kernel/mt76/Makefile',
+]
+
+
+def _glob_backport_dirs(root):
+    """找出 build_dir 下已解压的 backports / mt76 源码目录。
+
+    真实层级是 build_dir/<target>/linux-<subtarget>/mac80211-regular/
+    backports-6.18.55，所以不能用固定层数拼路径，直接按目录名走。
+    """
+    out = []
+    bd = os.path.join(root, 'build_dir')
+    if not os.path.isdir(bd):
+        return out
+    for dirpath, dirnames, _files in os.walk(bd):
+        rel = os.path.relpath(dirpath, bd)
+        depth = 0 if rel == '.' else rel.count(os.sep) + 1
+        if depth >= 6:
+            dirnames[:] = []
+            continue
+        base = os.path.basename(dirpath)
+        if base.startswith('backports-') or re.match(r'^mt76-\d', base):
+            out.append(dirpath)
+            dirnames[:] = []
+    return out
+
+
+def _resolve_ko(rel, bdirs, kdir):
+    """按相对路径在 backports/mt76 目录和内核树里找 .ko。"""
+    for d in bdirs:
+        p = os.path.join(d, rel)
+        if os.path.isfile(p):
+            return p
+    p = os.path.join(kdir, rel)
+    if os.path.isfile(p):
+        return p
+    return None
+
+
+def fix_backports_depends(root, kdir, selected, dry):
+    """E) 段：给 backports/mt76 这类外部 package 的 kmod 补跨包 DEPENDS。"""
+    mdir = os.path.join(root, MODULES_DIR)
+    bdirs = _glob_backport_dirs(root)
+
+    # 1) 全量 provider 索引：模块 basename -> kmod 包名（来自 modules/*.mk）
+    prov = {}
+    if os.path.isdir(mdir):
+        for fn in sorted(os.listdir(mdir)):
+            if not fn.endswith('.mk'):
+                continue
+            with open(os.path.join(mdir, fn), 'r', encoding='utf-8') as f:
+                text = f.read()
+            for m in BLOCK_RE.finditer(text):
+                base = m.group(2).split('/', 1)[0]
+                _raw, toks = field_tokens(m.group(3), 'FILES')
+                for tok in toks:
+                    if '.ko' not in tok:
+                        continue
+                    base_ko = os.path.basename(expand_vars(tok).rstrip('"\''))
+                    if base_ko.endswith('.ko'):
+                        prov.setdefault(base_ko, base)
+
+    added = 0
+    for rel in EXTRA_MKFILES:
+        path = os.path.join(root, rel)
+        if not os.path.isfile(path):
+            continue
+        with open(path, 'r', encoding='utf-8') as f:
+            text = f.read()
+        replace_items = []
+        for m in BLOCK_RE.finditer(text):
+            whole, name, body = m.group(1), m.group(2), m.group(3)
+            if '/' in name:
+                continue
+            pkg = 'kmod-' + name
+            if pkg not in selected:
+                continue
+
+            own, kofiles = set(), []
+            _raw, toks = field_tokens(body, 'FILES')
+            for tok in toks:
+                if '.ko' not in tok:
+                    continue
+                tok = expand_vars(tok).rstrip('"\'\\')
+                if '$(PKG_BUILD_DIR)/' in tok:
+                    rel = tok.split('$(PKG_BUILD_DIR)/', 1)[1]
+                elif '$(LINUX_DIR)/' in tok:
+                    rel = tok.split('$(LINUX_DIR)/', 1)[1]
+                else:
+                    continue
+                base_ko = os.path.basename(rel)
+                if not base_ko.endswith('.ko'):
+                    continue
+                own.add(base_ko[:-3])
+                p = _resolve_ko(rel, bdirs, kdir)
+                if p:
+                    kofiles.append(p)
+
+            need = set()
+            for p in kofiles:
+                for d in ko_depends(p):
+                    if d in own or d in need:
+                        continue
+                    provider = prov.get(d + '.ko')
+                    if not provider or provider == name:
+                        continue
+                    need.add(provider)
+
+            if not need:
+                continue
+            add = []
+            for provider in sorted(need):
+                cand = '+kmod-' + provider
+                if re.search(r'(?<![\w-])' + re.escape(cand) + r'(?![\w-])', body):
+                    continue
+                add.append(cand)
+            if not add:
+                continue
+
+            added += 1
+            print('  补依赖 %s [%s]：%s' % (rel, name, ' '.join(add)))
+            if not dry:
+                replace_items.append((whole, body, add))
+
+        if dry or not replace_items:
+            continue
+
+        newtext = text
+        for whole, body, add in replace_items:
+            prefix = whole[:len(whole) - len(body) - len('endef')] \
+                if whole.endswith('endef') else whole[:len(whole) - len(body)]
+            anchor = re.search(r'^([ \t]*DEPENDS[ \t]*[+:]?=[^\n]*(?:\\\n.*)*)$', body, re.M)
+            if anchor:
+                newbody = body[:anchor.end()] + '\n  DEPENDS+=' + ' '.join(add) + body[anchor.end():]
+            else:
+                newbody = body + '  DEPENDS+=' + ' '.join(add) + '\n'
+            newtext = newtext.replace(whole, prefix + newbody + 'endef', 1)
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(newtext)
+
+    return added
 
 
 if __name__ == '__main__':

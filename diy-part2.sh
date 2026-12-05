@@ -115,6 +115,46 @@ echo "--- 3.6 kmod 定义里的模块文件名对齐 7.3 ---"
 # AUTOLOAD 里的模块名一并改，否则 /etc/modules.d 会 modprobe 不存在的名字。
 python3 "$K73/patch-kmod-files.py" .
 
+echo "--- 3.65 mac80211/backports 适配 7.3 ---"
+# backports-6.18.55 是给 6.12 写的，7.3 有 4 处断点，全部实测报错过：
+#   990 mac_pton() 从 linux/etherdevice.h 移到 linux/hex.h
+#   991 SOCK_ASYNC_* 被删，且原 #ifndef 判断方向是反的（enum 不是宏）
+#   992 wireless_nlevent_flush() 改为接收 struct net *
+#   993 struct class 的 .namespace 回调改为返回 const struct ns_common *
+# 补丁放进 patches/subsys/（该目录 19 个既有补丁实测都会被应用）。
+BP_SRC=package/kernel/mac80211
+BP_PATCHES="$K73/patches-mac80211"
+if [ -d "$BP_SRC/patches/subsys" ] && [ -d "$BP_PATCHES" ]; then
+    echo "  backports 补丁"
+    for bp in "$BP_PATCHES"/*.patch; do
+        [ -f "$bp" ] || { echo "::error::找不到 backports 补丁"; exit 1; }
+        cp -f "$bp" "$BP_SRC/patches/subsys/"
+        echo "    $(basename "$bp")"
+    done
+else
+    echo "::error::backports 补丁目录缺失或路径不对"
+    exit 1
+fi
+
+echo "--- 3.66 open-app-filter 适配 7.3 ---"
+# 两处实测断点：
+#   Linux 7.3 删除了 strncpy()（只留 strncpy_from_user）-> 内核模块侧 oaf/src/*.c 换自带实现
+#   7.3 不再间接触及 netfilter_ipv4.h，NF_IP_PRI_FIRST/LAST 只在其中定义 -> af_client.c 显式包含
+# 注意：feeds 在 diy-part1.sh 里会被重装，所以注入必须放在 part2。
+OAF_FEED=feeds/packages/net/open-app-filter
+OAF_PATCHES="$K73/patches-open-app-filter"
+if [ -d "$OAF_FEED" ] && [ -d "$OAF_PATCHES" ]; then
+    mkdir -p "$OAF_FEED/patches"
+    for op in "$OAF_PATCHES"/*.patch; do
+        [ -f "$op" ] || { echo "::error::找不到 open-app-filter 补丁"; exit 1; }
+        cp -f "$op" "$OAF_FEED/patches/"
+        echo "    $(basename "$op")"
+    done
+else
+    echo "::error::open-app-filter 补丁目录缺失或 feed 路径不对"
+    exit 1
+fi
+
 echo "--- 3.7 gpio-button-hotplug 适配 7.3 API ---"
 # 三处 7.3 断点（实测报错）：
 #   broadcast_uevent() 已从内核删除        -> 由 patch-uevent.py 在核心里恢复
@@ -128,6 +168,8 @@ P73=1
 [ -f target/linux/generic/config-7.3 ] || { echo "  缺 config-7.3"; P73=0; }
 grep -q 'KERNEL_PATCHVER:=7.3' target/linux/mediatek/Makefile || { echo "  PATCHVER 未切换"; P73=0; }
 [ -f package/network/utils/linux-atm/patches/100-linux-atm-atmdev-7.3-compat.patch ] || { echo "  linux-atm 补丁未注入"; P73=0; }
+[ -f package/kernel/mac80211/patches/subsys/990-backport-mac_pton-hex-header.patch ] || { echo "  backports 补丁未注入"; P73=0; }
+[ -f feeds/packages/net/open-app-filter/patches/100-open-app-filter-kernel-7.3-compat.patch ] || { echo "  open-app-filter 补丁未注入"; P73=0; }
 if [ $P73 = 0 ]; then
 	echo "::error::7.3 内核组件未正确就位，中止编译"
 	exit 1

@@ -1,0 +1,14 @@
+--- a/backport-include/linux/netdevice.h
++++ b/backport-include/linux/netdevice.h
+@@ -1,6 +1,11 @@
+ #ifndef __BACKPORT_NETDEVICE_H
+ #define __BACKPORT_NETDEVICE_H
+ #include_next <linux/netdevice.h>
++
++/* Linux 7.3: mac_pton() 移到了 linux/hex.h。
++ * backports 的 net/wireless/sysfs.c 与
++ * net/mac80211/debugfs_netdev.c 都直接调用它。*/
++#include <linux/hex.h>
+ #include <linux/version.h>
+ #include <backport/magic.h>
+ 

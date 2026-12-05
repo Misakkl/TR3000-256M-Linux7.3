@@ -1,0 +1,18 @@
+--- a/net/wireless/sysfs.c
++++ b/net/wireless/sysfs.c
+@@ -154,11 +154,13 @@
+ #define WIPHY_PM_OPS NULL
+ #endif
+ 
+-static const void *wiphy_namespace(const struct device *d)
++static const struct ns_common *wiphy_namespace(const struct device *d)
+ {
+ 	struct wiphy *wiphy = container_of(d, struct wiphy, dev);
+ 
+-	return wiphy_net(wiphy);
++	/* Linux 7.3: struct class 的 .namespace 回调改为返回
++	 * const struct ns_common *（旧版返回 const void *）。 */
++	return &wiphy_net(wiphy)->ns;
+ }
+ 
+ struct class ieee80211_class = {

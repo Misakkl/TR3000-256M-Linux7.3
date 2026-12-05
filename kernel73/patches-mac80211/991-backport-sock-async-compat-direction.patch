@@ -1,0 +1,24 @@
+--- a/backport-include/linux/net.h
++++ b/backport-include/linux/net.h
+@@ -4,11 +4,17 @@
+ #include <linux/static_key.h>
+ 
+ 
+-#ifndef SOCKWQ_ASYNC_NOSPACE
+-#define SOCKWQ_ASYNC_NOSPACE   SOCK_ASYNC_NOSPACE
++/*
++ * Linux 7.3 删除了 SOCK_ASYNC_NOSPACE / SOCK_ASYNC_WAITDATA，只保留
++ * SOCKWQ_ASYNC_*。原写法用 #ifndef 判断"有没有 SOCKWQ_ASYNC_*"，但那两个
++ * 是 enum 常量、不是宏，#ifndef 恒为真，于是把新名映射到了已不存在的旧名。
++ * 正确方向是：把旧名映射到新名，供仍在使用旧名的代码编译。
++ */
++#ifndef SOCK_ASYNC_NOSPACE
++#define SOCK_ASYNC_NOSPACE   SOCKWQ_ASYNC_NOSPACE
+ #endif
+-#ifndef SOCKWQ_ASYNC_WAITDATA
+-#define SOCKWQ_ASYNC_WAITDATA   SOCK_ASYNC_WAITDATA
++#ifndef SOCK_ASYNC_WAITDATA
++#define SOCK_ASYNC_WAITDATA   SOCKWQ_ASYNC_WAITDATA
+ #endif
+ 
+ #endif /* __BACKPORT_LINUX_NET_H */
