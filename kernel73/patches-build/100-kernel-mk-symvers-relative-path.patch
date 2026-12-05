@@ -1,0 +1,14 @@
+--- a/include/kernel.mk
++++ b/include/kernel.mk
+@@ -155,6 +155,11 @@
+ 		[ "$(PKG_BUILD_DIR)" = "$$$$realdir" ] || \
+ 			grep -F $$$$realdir $(PKG_BUILD_DIR)/$$$$subdir/Module.symvers >> $(PKG_BUILD_DIR)/Module.symvers.tmp; \
+ 	done; \
++	if [ ! -s $(PKG_BUILD_DIR)/Module.symvers.tmp ]; then \
++		for subdir in $(PKG_EXTMOD_SUBDIRS); do \
++			cat $(PKG_BUILD_DIR)/$$$$subdir/Module.symvers >> $(PKG_BUILD_DIR)/Module.symvers.tmp 2>/dev/null || true; \
++		done; \
++	fi; \
+ 	sort -u $(PKG_BUILD_DIR)/Module.symvers.tmp > $(PKG_BUILD_DIR)/Module.symvers; \
+ 	mkdir -p $(PKG_SYMVERS_DIR); \
+ 	mv $(PKG_BUILD_DIR)/Module.symvers $(PKG_SYMVERS_DIR)/$(PKG_NAME).symvers

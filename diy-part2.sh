@@ -155,6 +155,28 @@ else
     exit 1
 fi
 
+echo "--- 3.67 include/kernel.mk 的 symvers 收集适配 7.3 ---"
+# 7.3 的 modpost 在 Module.symvers 的模块字段里写的是相对路径（net/mac80211/mac80211），
+# 6.12 写的是 $(PKG_BUILD_DIR) 开头的绝对路径。OpenWrt 用 grep -F $(PKG_BUILD_DIR)
+# 过滤，7.3 下一行都匹配不到，导致 mac80211.symvers 变成 0 字节，
+# mt76 的 modpost 就报一堆 ieee80211_* undefined。
+# 补丁只加兜底：原逻辑抓不到内容时，把 Module.symvers 原样收录。
+KM_PATCHES="$K73/patches-build"
+if [ -d "$KM_PATCHES" ]; then
+    for kp in "$KM_PATCHES"/*.patch; do
+        [ -f "$kp" ] || { echo "::error::找不到 kernel.mk 补丁"; exit 1; }
+        if patch -p1 --dry-run -R -s -f -i "$kp" >/dev/null 2>&1; then
+            echo "    已应用: $(basename "$kp")"
+        else
+            patch -p1 -i "$kp" || { echo "::error::kernel.mk 补丁应用失败"; exit 1; }
+            echo "    $(basename "$kp")"
+        fi
+    done
+else
+    echo "::error::kernel.mk 补丁目录缺失"
+    exit 1
+fi
+
 echo "--- 3.7 gpio-button-hotplug 适配 7.3 API ---"
 # 三处 7.3 断点（实测报错）：
 #   broadcast_uevent() 已从内核删除        -> 由 patch-uevent.py 在核心里恢复
@@ -170,6 +192,7 @@ grep -q 'KERNEL_PATCHVER:=7.3' target/linux/mediatek/Makefile || { echo "  PATCH
 [ -f package/network/utils/linux-atm/patches/100-linux-atm-atmdev-7.3-compat.patch ] || { echo "  linux-atm 补丁未注入"; P73=0; }
 [ -f package/kernel/mac80211/patches/subsys/990-backport-mac_pton-hex-header.patch ] || { echo "  backports 补丁未注入"; P73=0; }
 [ -f feeds/packages/net/open-app-filter/patches/100-open-app-filter-kernel-7.3-compat.patch ] || { echo "  open-app-filter 补丁未注入"; P73=0; }
+grep -qF 'if [ ! -s $(PKG_BUILD_DIR)/Module.symvers.tmp ]' include/kernel.mk || { echo "  kernel.mk symvers 补丁未应用"; P73=0; }
 if [ $P73 = 0 ]; then
 	echo "::error::7.3 内核组件未正确就位，中止编译"
 	exit 1
