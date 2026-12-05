@@ -39,9 +39,11 @@ on:
   repository_dispatch:
     types: [ "Build Firmware" ]
   schedule:
-    # 每周六 02:00（北京时间）= 周五 18:00 UTC
-    # 上游有更新才编译，没更新会自动跳过以节省额度
-    - cron: '0 18 * * 5'
+    # 每天 02:00（北京时间）= 前一天 18:00 UTC
+    # 每次先跑 check 比对上游 immortalwrt/openwrt-25.12 的最新 commit，
+    # 与 Release 里记录过的 commit 相同就 skip，只有上游真的更新了才编译。
+    # 想改频率只改这一行即可（例如 '0 18 * * 5' 为每周六）。
+    - cron: '0 18 * * *'
 
 env:
   REPO_URL: ${{ github.event.inputs.repo || 'https://github.com/immortalwrt/immortalwrt' }}
@@ -341,6 +343,18 @@ jobs:
           # 树外模块拿不到 -> 只能在核心里把这个符号补回来。
           python3 "$GITHUB_WORKSPACE/kernel73/patch-uevent.py" . \
             || { echo "::error::broadcast_uevent 恢复失败"; exit 1; }
+
+          # diy-part2.sh 里已经跑过一次 patch-kmod-files.py，但那时代码树还没解压，
+          # 它的 B) 段（arch 变体裁剪）会打印「跳过：找不到已解压的内核树」。
+          # 现在内核树有了，必须再跑一次，否则 crypto-sha512/aarch64 这类变体的
+          # FILES 仍指向 7.3 已经不生成的 arch/arm64/crypto/*.ko，打包阶段报
+          #   ERROR: module '.../arch/arm64/crypto/sha512-arm64.ko' is missing.
+          python3 "$GITHUB_WORKSPACE/kernel73/patch-kmod-files.py" . \
+            || { echo "::error::kmod 定义对齐失败"; exit 1; }
+          grep -q 'KernelPackage/crypto-sha512/aarch64: 7.3 已无该 arch 模块' \
+              package/kernel/linux/modules/crypto.mk \
+            || { echo "::error::crypto-sha512/aarch64 变体未裁剪"; exit 1; }
+          echo "OK: kmod 定义已按 7.3 裁剪/改名"
 
           # 验证修补确实落到了内核树
           DTSI=$(find build_dir/target-*/linux-*/linux-*/arch/arm64/boot/dts/mediatek/mt7981b.dtsi 2>/dev/null | head -1)
