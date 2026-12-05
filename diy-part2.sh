@@ -184,6 +184,20 @@ echo "--- 3.7 gpio-button-hotplug 适配 7.3 API ---"
 #   platform_driver.remove_new 已删除      -> 改回 .remove
 python3 "$K73/patch-gpio-button-hotplug.py" .
 
+echo "--- 3.68 dtc 检查名适配 7.3 ---"
+# 7.3 自带的 dtc 已删除 graph_child_address 这个检查，而 include/image.mk 的
+# DTC_WARN_FLAGS 仍在传 -Wno-graph_child_address，dtc 直接拒绝：
+#   FATAL ERROR: Unrecognized check name "graph_child_address"
+# 已逐个核对 7.3 dtc 的 48 个 check 名，其余 6 个（interrupt_provider /
+# unique_unit_address / unit_address_vs_reg / avoid_unnecessary_addr_size /
+# alias_paths / simple_bus_reg）都还在，只需去掉这一个。
+if grep -q 'Wno-graph_child_address' include/image.mk; then
+    sed -i '/^[[:space:]]*-Wno-graph_child_address[[:space:]]*\\[[:space:]]*$/d' include/image.mk
+    echo "    已移除 -Wno-graph_child_address"
+else
+    echo "    已就位"
+fi
+
 echo "--- 3.8 自检 ---"
 P73=1
 [ -f target/linux/generic/kernel-7.3 ] || { echo "  缺 kernel-7.3"; P73=0; }
@@ -193,6 +207,7 @@ grep -q 'KERNEL_PATCHVER:=7.3' target/linux/mediatek/Makefile || { echo "  PATCH
 [ -f package/kernel/mac80211/patches/subsys/990-backport-mac_pton-hex-header.patch ] || { echo "  backports 补丁未注入"; P73=0; }
 [ -f feeds/packages/net/open-app-filter/patches/100-open-app-filter-kernel-7.3-compat.patch ] || { echo "  open-app-filter 补丁未注入"; P73=0; }
 grep -qF 'if [ ! -s $(PKG_BUILD_DIR)/Module.symvers.tmp ]' include/kernel.mk || { echo "  kernel.mk symvers 补丁未应用"; P73=0; }
+if grep -q 'Wno-graph_child_address' include/image.mk; then echo "  dtc 检查名未适配 7.3"; P73=0; fi
 if [ $P73 = 0 ]; then
 	echo "::error::7.3 内核组件未正确就位，中止编译"
 	exit 1
