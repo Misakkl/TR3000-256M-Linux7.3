@@ -351,6 +351,15 @@ jobs:
           # 再跑对齐，否则 crypto-sha512/aarch64 这类变体的 FILES 仍指向 7.3 已经
           # 不生成的 arch/arm64/crypto/*.ko，打包阶段报
           #   ERROR: module '.../arch/arm64/crypto/sha512-arm64.ko' is missing.
+          # make target/linux/compile 不会自己去编工具链：直接跑会立刻报
+          #   scripts/Kconfig.include:40: C compiler
+          #   'aarch64-openwrt-linux-musl-gcc' not found
+          # 所以先把 tools / toolchain 装好（全量编译本来也要编这两样，
+          # 只是提前到这里），再编内核。
+          make tools/install -j$(nproc) \
+            || { echo "::error::tools 编译失败"; exit 1; }
+          make toolchain/install -j$(nproc) \
+            || { echo "::error::toolchain 编译失败"; exit 1; }
           make target/linux/compile -j$(nproc) \
             || make target/linux/compile -j1 V=s \
             || { echo "::error::内核编译失败，无法对齐 kmod 定义"; exit 1; }
