@@ -24,6 +24,13 @@
 
 set -e
 
+# 允许在本地直接跑（不依赖 GitHub Actions 注入的 $GITHUB_WORKSPACE）：
+# 未设置时取本脚本所在目录作为「仓库根」。
+if [ -z "${GITHUB_WORKSPACE:-}" ]; then
+	GITHUB_WORKSPACE="$(cd "$(dirname "$0")" && pwd)"
+	export GITHUB_WORKSPACE
+fi
+
 echo "=============================================="
 echo " DIY part 2: Linux 7.3 内核接入"
 echo "=============================================="

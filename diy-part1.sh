@@ -9,6 +9,13 @@
 
 set -e
 
+# 允许在本地直接跑（不依赖 GitHub Actions 注入的 $GITHUB_WORKSPACE）：
+# 未设置时取本脚本所在目录作为「仓库根」。
+if [ -z "${GITHUB_WORKSPACE:-}" ]; then
+	GITHUB_WORKSPACE="$(cd "$(dirname "$0")" && pwd)"
+	export GITHUB_WORKSPACE
+fi
+
 echo "=============================================="
 echo " DIY part 1: 添加第三方主题 / 应用"
 echo "=============================================="
@@ -19,14 +26,30 @@ echo "=============================================="
 #    仓库里同时带主题本体和配套 app / aps / traffic 三个插件
 # ------------------------------------------------------------------
 if [ ! -d "package/luci-theme-vantage" ]; then
-	git clone --depth 1 https://github.com/anothaDev/luci-theme-vantage /tmp/vantage-src
-	mkdir -p package
-	cp -r /tmp/vantage-src/luci-theme-vantage package/
-	cp -r /tmp/vantage-src/luci-app-vantage package/
-	# 下面两个是可选附加组件，需要时取消注释
-	# cp -r /tmp/vantage-src/luci-app-vantage-aps package/
-	cp -r /tmp/vantage-src/luci-app-vantage-traffic package/
-	rm -rf /tmp/vantage-src
+	# 带重试：GitHub 偶尔传输中途 RST（curl 56 / early EOF），
+	# 一次失败就让整个 3 小时编译白跑太亏。三次都失败则降级为
+	# 「不带主题继续编」并给 warning——主题缺了固件照样能用。
+	VANTAGE_OK=0
+	for i in 1 2 3; do
+		rm -rf /tmp/vantage-src
+		if git clone --depth 1 https://github.com/anothaDev/luci-theme-vantage /tmp/vantage-src; then
+			VANTAGE_OK=1
+			break
+		fi
+		echo "::warning::Vantage 主题 clone 第 $i 次失败，5 秒后重试"
+		sleep 5
+	done
+	if [ "$VANTAGE_OK" = 1 ]; then
+		mkdir -p package
+		cp -r /tmp/vantage-src/luci-theme-vantage package/
+		cp -r /tmp/vantage-src/luci-app-vantage package/
+		# 下面两个是可选附加组件，需要时取消注释
+		# cp -r /tmp/vantage-src/luci-app-vantage-aps package/
+		cp -r /tmp/vantage-src/luci-app-vantage-traffic package/
+		rm -rf /tmp/vantage-src
+	else
+		echo "::warning::Vantage 主题 clone 三次都失败，跳过该主题继续编译"
+	fi
 fi
 
 # ------------------------------------------------------------------

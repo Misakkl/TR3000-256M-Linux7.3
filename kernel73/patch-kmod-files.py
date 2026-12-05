@@ -817,17 +817,21 @@ def fix_backports_depends(root, kdir, selected, dry):
                 if '.ko' not in tok:
                     continue
                 tok = expand_vars(tok).rstrip('"\'\\')
+                # 注意：这里必须用独立变量 korel，不能复用外层循环的 rel。
+                # rel 是 Makefile 的相对路径，后面 EXTRA_STATIC_DEPENDS.get(rel)
+                # 要靠它查表；一旦被模块路径覆盖，静态表就永远查不到，
+                # backports 未编译时 E 段会静默打印“无需补充”（曾真实踩坑）。
                 if '$(PKG_BUILD_DIR)/' in tok:
-                    rel = tok.split('$(PKG_BUILD_DIR)/', 1)[1]
+                    korel = tok.split('$(PKG_BUILD_DIR)/', 1)[1]
                 elif '$(LINUX_DIR)/' in tok:
-                    rel = tok.split('$(LINUX_DIR)/', 1)[1]
+                    korel = tok.split('$(LINUX_DIR)/', 1)[1]
                 else:
                     continue
-                base_ko = os.path.basename(rel)
+                base_ko = os.path.basename(korel)
                 if not base_ko.endswith('.ko'):
                     continue
                 own.add(base_ko[:-3])
-                p = _resolve_ko(rel, bdirs, kdir)
+                p = _resolve_ko(korel, bdirs, kdir)
                 if p:
                     kofiles.append(p)
 
