@@ -186,6 +186,34 @@ else
     exit 1
 fi
 
+echo "--- 3.57 内核树补丁：netdevice 的 ieee80211_ptr 去守卫 ---"
+# 7.3 把 struct net_device 里 ieee80211_ptr 的守卫从 CONFIG_CFG80211_HEADERS
+# 换成了 CONFIG_CFG80211（并且把 CFG80211_HEADERS 这个符号整个删了）。
+# 本固件的 cfg80211 由 mac80211 backports 自带，内核 CONFIG_CFG80211 不置位，
+# 成员就永远不存在，backports 的 net/wireless/* 全部报
+#   error: 'struct net_device' has no member named 'ieee80211_ptr'
+# 补丁去掉守卫（等价于 6.12 里 CONFIG_CFG80211_HEADERS=y）。
+KERN_PATCHES="$K73/patches-kernel"
+GEN_PATCH_DIR=target/linux/generic/pending-7.3
+if [ -d "$KERN_PATCHES" ]; then
+    mkdir -p "$GEN_PATCH_DIR"
+    echo "  内核树补丁"
+    for kp in "$KERN_PATCHES"/*.patch; do
+        [ -f "$kp" ] || { echo "::error::找不到内核树补丁"; exit 1; }
+        cp -f "$kp" "$GEN_PATCH_DIR/"
+        echo "    $(basename "$kp")"
+    done
+else
+    echo "::error::内核树补丁目录缺失"
+    exit 1
+fi
+
+echo "--- 3.58 fitblk 自带头文件适配 7.3 ---"
+# 7.3 删掉了 include/uapi/linux/fitblk.h，fitblk.c 直接 include 它 →
+#   fitblk.c:8:10: fatal error: linux/fitblk.h: No such file or directory
+# 该头只有 FITBLK_RELEASE（_IO(0x0f, 0x8c)）一行有用，编号没变。
+python3 "$K73/patch-fitblk.py" .
+
 echo "--- 3.6 kmod 定义里的模块文件名对齐 7.3 ---"
 # 7.3 把一批 .c 改名/搬家，package/kernel/linux/modules/*.mk 里写死的
 # FILES 路径就对不上了，构建会报 "module '.../crypto/sha3_generic.ko' is missing"。
@@ -304,6 +332,8 @@ grep -q 'DTS_ONLY := mt7981b-cudy-tr3000-256mb-v1' target/linux/mediatek/image/M
 grep -q '^CONFIG_NETFILTER_XTABLES_LEGACY=y' target/linux/mediatek/filogic/config-7.3 || { echo "  legacy netfilter 未启用"; P73=0; }
 grep -q '^CONFIG_IP_NF_IPTABLES_LEGACY=m' target/linux/mediatek/filogic/config-7.3 || { echo "  legacy iptables 未启用"; P73=0; }
 [ -f package/libs/libbpf/patches/100-libbpf-linux-types-u128-for-kernel-7.3.patch ] || { echo "  libbpf __u128 补丁未注入"; P73=0; }
+[ -f target/linux/generic/pending-7.3/100-netdevice-ieee80211-ptr-unconditional.patch ] || { echo "  netdevice 内核补丁未注入"; P73=0; }
+grep -q '__has_include(<linux/fitblk.h>)' package/utils/fitblk/src/fitblk.c || { echo "  fitblk 未适配 7.3"; P73=0; }
 if [ $P73 = 0 ]; then
 	echo "::error::7.3 内核组件未正确就位，中止编译"
 	exit 1

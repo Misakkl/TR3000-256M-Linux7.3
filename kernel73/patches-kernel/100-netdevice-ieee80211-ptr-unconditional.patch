@@ -1,0 +1,53 @@
+From: Misakkl <misakka@de5.net>
+Subject: [PATCH] netdevice: 去掉 ieee80211_ptr 的 CONFIG_CFG80211 守卫（7.3 兼容）
+
+Linux 7.3 把 struct net_device 里 ieee80211_ptr 的条件编译守卫从
+CONFIG_CFG80211_HEADERS 换成了 CONFIG_CFG80211：
+
+  6.12.118 include/linux/netdevice.h:2243
+      #if IS_ENABLED(CONFIG_CFG80211_HEADERS)
+          struct wireless_dev *ieee80211_ptr;
+      #endif
+
+  7.3.7 include/linux/netdevice.h:2382
+      #if IS_ENABLED(CONFIG_CFG80211)
+          struct wireless_dev *ieee80211_ptr;
+      #endif
+
+而且 7.3 已经把 CFG80211_HEADERS 这个符号整个删掉（net/wireless/Kconfig、
+net/Kconfig、include/、net/ 下均无定义），所以没法再用回旧符号。
+
+问题在于本固件的 cfg80211 是 mac80211 backports 自带编译的
+（backports-6.18.55/.config: CPTCFG_CFG80211=m、CPTCFG_BACKPORTED_CFG80211=m），
+内核侧的 CONFIG_CFG80211 始终是 "is not set"。守卫一旦按 CONFIG_CFG80211 判断，
+这个成员就永远不存在，backports 自己的 net/wireless/* 全部编译失败：
+
+  net/wireless/core.c:1598:40: error: 'struct net_device' has no member named 'ieee80211_ptr'
+  net/wireless/core.c:1632:40: error: 'struct net_device' has no member named 'ieee80211_ptr'
+
+这里去掉守卫，把成员改成无条件存在。这与 6.12 上 OpenWrt 设
+CONFIG_CFG80211_HEADERS=y 的效果完全一致（该符号的作用本来也只是"把成员放出来
+给树外的 cfg80211 用"）。
+
+注意：改了 struct net_device 的布局，内核模块与 mac80211 必须一起重编，
+不能只重编 mac80211。
+
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -2379,9 +2379,14 @@
+ #if IS_ENABLED(CONFIG_TIPC)
+ 	struct tipc_bearer __rcu *tipc_ptr;
+ #endif
+-#if IS_ENABLED(CONFIG_CFG80211)
++	/*
++	 * 7.3 把这个成员的守卫从 CONFIG_CFG80211_HEADERS 改成了 CONFIG_CFG80211。
++	 * 本固件的 cfg80211 由 mac80211 backports 自带（内核 CONFIG_CFG80211 不置位），
++	 * 守卫一关成员就消失，backports 的 net/wireless 下的文件全部报
++	 *   error: 'struct net_device' has no member named 'ieee80211_ptr'
++	 * 去掉守卫，等价于 6.12 里 CONFIG_CFG80211_HEADERS=y 的行为。
++	 */
+ 	struct wireless_dev	*ieee80211_ptr;
+-#endif
+ #if IS_ENABLED(CONFIG_IEEE802154) || IS_ENABLED(CONFIG_6LOWPAN)
+ 	struct wpan_dev		*ieee802154_ptr;
+ #endif

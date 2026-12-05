@@ -701,6 +701,16 @@ EXTRA_MKFILES = [
     'package/kernel/mt76/Makefile',
 ]
 
+# 靠 depends= 反推必须在 .ko 编出来之后才可行，而本脚本在 diy-part2 阶段就要
+# 跑（那时 backports/mt76 还没编译，_resolve_ko 一律返回 None），这类包只能
+# 用静态表兜住。7.3 把 ARC4 拆成 lib/crypto/libarc4.ko，mac80211.ko 依赖它，
+# 打包时会报 "Package kmod-mac80211 is missing dependencies ... libarc4.ko"。
+EXTRA_STATIC_DEPENDS = {
+    'package/kernel/mac80211/Makefile': {
+        'mac80211': ['+kmod-crypto-arc4'],
+    },
+}
+
 
 def _glob_backport_dirs(root):
     """找出 build_dir 下已解压的 backports / mt76 源码目录。
@@ -806,11 +816,16 @@ def fix_backports_depends(root, kdir, selected, dry):
                         continue
                     need.add(provider)
 
-            if not need:
-                continue
             add = []
+            for cand in EXTRA_STATIC_DEPENDS.get(rel, {}).get(name, []):
+                if re.search(r'(?<![\w-])' + re.escape(cand) + r'(?![\w-])', body):
+                    continue
+                if cand not in add:
+                    add.append(cand)
             for provider in sorted(need):
                 cand = '+kmod-' + provider
+                if cand in add:
+                    continue
                 if re.search(r'(?<![\w-])' + re.escape(cand) + r'(?![\w-])', body):
                     continue
                 add.append(cand)
