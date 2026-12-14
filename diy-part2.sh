@@ -235,8 +235,12 @@ echo "--- 3.65 mac80211/backports 适配 7.3 ---"
 # backports-6.18.55 是给 6.12 写的，7.3 有 4 处断点，全部实测报错过：
 #   990 mac_pton() 从 linux/etherdevice.h 移到 linux/hex.h
 #   991 SOCK_ASYNC_* 被删，且原 #ifndef 判断方向是反的（enum 不是宏）
-#   992 wireless_nlevent_flush() 改为接收 struct net *
-#   993 struct class 的 .namespace 回调改为返回 const struct ns_common *
+#   注意：早期还有 992（wireless_nlevent_flush 改为接收 struct net *）与
+#   993（struct class 的 .namespace 回调返回 const struct ns_common *），
+#   这两个问题 backports 6.18.67 已自行修好（core.c 已是
+#   wireless_nlevent_flush(dev_net(dev))；sysfs.c 自带
+#   #if LINUX_VERSION_IS_LESS(7,1,0) && !LINUX_VERSION_IN_RANGE(6,18,65,6,19,0)
+#   守卫，7.3 走 to_ns_common() 分支），继续打会 Hunk FAILED，故已删除。
 # 补丁放进 patches/subsys/（该目录 19 个既有补丁实测都会被应用）。
 BP_SRC=package/kernel/mac80211
 BP_PATCHES="$K73/patches-mac80211"
